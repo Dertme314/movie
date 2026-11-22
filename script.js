@@ -99,6 +99,18 @@ function safeStorageKeys() {
   }
 }
 
+// Every list-shaped storage value goes through one hardened reader so a
+// corrupt/partial write can never throw during render.
+function readJsonArray(key) {
+  try {
+    const parsed = JSON.parse(safeStorageGet(key) || "[]");
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (_) {
+    safeStorageRemove(key);
+    return [];
+  }
+}
+
 const playerState = {
   source: null,
   ignoreMessages: false,
@@ -811,6 +823,53 @@ function genreNames(ids) {
   return (ids || []).map((i) => GENRE_MAP[i]).filter(Boolean);
 }
 
+async function loadHomeData() {
+  // Genres and rows are independent, so load them together and render once.
+  const [, rowResults] = await Promise.all([loadGenres(), fetchAllRows()]);
+  const usable = (rowResults || []).filter(
+    (r) => r && r.status === "fulfilled" && (r.value?.items || []).length,
+  );
+  if (!usable.length) throw new Error("No home rows available");
+  renderAllRows(rowResults);
+}
+
+async function finishHomeBoot() {
+  await pickHero();
+  buildContinueRow();
+  buildTasteRow();
+  setupInfiniteScroll();
+}
+
+function renderHomeError() {
+  const main = document.getElementById("main-rows");
+  const hero = document.getElementById("hero");
+  if (hero) {
+    hero.classList.remove("is-loading");
+    hero.style.display = "none";
+  }
+  if (!main) return;
+  main.innerHTML = errorMarkup(
+    "Couldn't load titles",
+    "We couldn't reach the catalog. Check your connection and try again.",
+  );
+  bindRetry(main, retryBoot);
+}
+
+async function retryBoot() {
+  const hero = document.getElementById("hero");
+  if (hero) hero.style.display = "";
+  renderRowsSkeleton();
+  renderHeroSkeleton();
+  try {
+    await loadHomeData();
+    await finishHomeBoot();
+    setPageTitle();
+  } catch (e) {
+    console.error("Boot retry", e);
+    renderHomeError();
+  }
+}
+
 document.addEventListener("DOMContentLoaded", async () => {
   wireListeners();
   syncMyListCount();
@@ -820,14 +879,15 @@ document.addEventListener("DOMContentLoaded", async () => {
     appState.page = route.page;
   }
 
+  renderRowsSkeleton();
+  renderHeroSkeleton();
+  // Skeletons now occupy the real layout, so the full-screen loader can step
+  // aside immediately instead of hiding an empty page.
+  hideLoader();
+
   try {
-    // Genres and rows are independent, so load them together and render once.
-    const [, rowResults] = await Promise.all([loadGenres(), fetchAllRows()]);
-    renderAllRows(rowResults);
-    await pickHero();
-    buildContinueRow();
-    buildTasteRow();
-    setupInfiniteScroll();
+    await loadHomeData();
+    await finishHomeBoot();
 
     // Deep links run only after the home data is ready, so cards/detail have
     // everything they need without a magic timeout race.
@@ -838,9 +898,9 @@ document.addEventListener("DOMContentLoaded", async () => {
     } else if (appState.page !== "home") {
       navTo(appState.page, false, false);
     }
-    hideLoader();
   } catch (e) {
     console.error("Boot", e);
+    renderHomeError();
   }
 });
 
@@ -982,6 +1042,100 @@ async function fetchAllRows() {
     allResults.push(...(await Promise.allSettled(tasks)));
   }
   return allResults;
+}
+
+// Placeholders reserve the real layout up front, so the page never jumps
+// when network responses arrive.
+function skeletonCard() {
+  return '<div class="card skeleton" aria-hidden="true"></div>';
+}
+
+function renderRowsSkeleton() {
+  const main = document.getElementById("main-rows");
+  if (!main) return;
+  main.innerHTML = Array.from({ length: 4 }, () => `
+    <section class="content-row skeleton-row" aria-hidden="true">
+      <div class="row-head"><div class="skeleton skeleton-title"></div></div>
+      <div class="slider-wrap"><div class="slider-track">
+        ${Array.from({ length: 6 }, skeletonCard).join("")}
+      </div></div>
+    </section>`).join("");
+}
+
+function renderHeroSkeleton() {
+  const hero = document.getElementById("hero");
+  if (!hero) return;
+  hero.classList.add("is-loading");
+  const title = document.getElementById("hero-title");
+  const overview = document.getElementById("hero-overview");
+  const meta = document.getElementById("hero-metadata");
+  const typeText = document.getElementById("hero-type-text");
+  if (title) title.classList.add("skeleton", "skeleton-hero-title");
+  if (overview) overview.classList.add("skeleton", "skeleton-hero-text");
+  if (meta) meta.innerHTML = '<span class="skeleton skeleton-hero-meta"></span>';
+  if (typeText) typeText.textContent = "";
+  // No half-wired buttons while the hero item is still unknown.
+  ["hero-play-btn", "hero-info-btn"].forEach((id) => {
+    const btn = document.getElementById(id);
+    if (btn) btn.disabled = true;
+  });
+}
+
+function clearHeroSkeleton() {
+  const hero = document.getElementById("hero");
+  if (hero) hero.classList.remove("is-loading");
+  ["hero-title", "hero-overview"].forEach((id) => {
+    document.getElementById(id)?.classList.remove(
+      "skeleton", "skeleton-hero-title", "skeleton-hero-text",
+    );
+  });
+  ["hero-play-btn", "hero-info-btn"].forEach((id) => {
+    const btn = document.getElementById(id);
+    if (btn) btn.disabled = false;
+  });
+}
+
+function renderGridSkeleton(grid, count = 12) {
+  if (!grid) return;
+  grid.innerHTML = Array.from({ length: count }, skeletonCard).join("");
+}
+
+function renderSimilarSkeleton() {
+  const sg = document.getElementById("similar-grid");
+  if (!sg) return;
+  sg.innerHTML = Array.from(
+    { length: 6 },
+    () => '<div class="sim-card skeleton" aria-hidden="true"></div>',
+  ).join("");
+}
+
+function renderEpisodesSkeleton() {
+  const list = document.getElementById("episodes-list");
+  if (!list) return;
+  list.innerHTML = Array.from(
+    { length: 4 },
+    () => '<div class="ep-card skeleton" aria-hidden="true"></div>',
+  ).join("");
+}
+
+function errorMarkup(title, message, secondaryHtml = "", compact = false) {
+  return `
+    <div class="empty-state error-state${compact ? " compact" : ""}">
+      <svg width="60" height="60" viewBox="0 0 24 24" fill="none" stroke="#ff4444" stroke-width="1">
+        <circle cx="12" cy="12" r="10"></circle>
+        <line x1="12" y1="8" x2="12" y2="12"></line>
+        <line x1="12" y1="16" x2="12" y2="16"></line>
+      </svg>
+      <h3 style="color:#ff4444">${escapeHtml(title)}</h3>
+      <p>${escapeHtml(message)}</p>
+      <button type="button" class="btn-hero btn-white retry-btn" style="margin-top:20px;">Try Again</button>
+      ${secondaryHtml}
+    </div>`;
+}
+
+function bindRetry(container, fn) {
+  const btn = container?.querySelector?.(".retry-btn");
+  if (btn && fn) btn.onclick = fn;
 }
 
 function renderAllRows(allResults) {
@@ -1364,6 +1518,7 @@ async function pickTrendingHero(heroType = null, requestId = appState.heroReques
 
 function renderHero() {
   if (!appState.hero) return;
+  clearHeroSkeleton();
   const hero = appState.hero;
   document.getElementById("hero").style.backgroundImage =
     `url(${hero.backdropOriginal || hero.backdrop})`;
@@ -1692,7 +1847,7 @@ async function openDetail(item, updateUrl = true, focusEl = null) {
 
   document.getElementById("episodes-section").classList.remove("active");
   document.getElementById("detail-cast-line").innerHTML = "";
-  document.getElementById("similar-grid").innerHTML = "";
+  renderSimilarSkeleton();
   document.getElementById("about-title").textContent = item.title;
   document.getElementById("about-details").innerHTML = "";
 
@@ -1852,7 +2007,21 @@ async function openDetail(item, updateUrl = true, focusEl = null) {
       sg.appendChild(sc);
     });
   } catch (e) {
+    if (requestId !== uiState.detailRequest || appState.detailItem !== item)
+      return;
     console.warn("Detail", e);
+    const castLine = document.getElementById("detail-cast-line");
+    if (castLine) castLine.innerHTML = "";
+    const sg = document.getElementById("similar-grid");
+    if (sg) {
+      sg.innerHTML = errorMarkup(
+        "Couldn't load details",
+        "Some details didn't load. Try again.",
+        '<button type="button" class="btn-hero btn-gray" style="margin-top:10px;" onclick="closeDetail()">Go Back</button>',
+        true,
+      );
+      bindRetry(sg, () => openDetail(item, false));
+    }
   }
 }
 
@@ -1896,7 +2065,7 @@ function syncListBtn(item) {
 }
 
 function getLikes() {
-  return JSON.parse(safeStorageGet("vk_likes") || "[]");
+  return readJsonArray("vk_likes");
 }
 
 function getRating(id, type) {
@@ -1983,12 +2152,7 @@ async function fetchTasteCandidates() {
 function getTasteProfile() {
   if (tasteState.profileCache) return tasteState.profileCache;
   const likes = getLikes();
-  let hist = [];
-  try {
-    hist = JSON.parse(safeStorageGet("vk_hist") || "[]");
-  } catch (_) {
-    hist = [];
-  }
+  const hist = readJsonArray("vk_hist");
 
   const genreScores = new Map();
   const typeScores = new Map();
@@ -2105,8 +2269,7 @@ async function fetchEps(tvId, sNum) {
   const requestedDetail = appState.detailItem;
   const requestId = ++uiState.episodeRequest;
   const list = document.getElementById("episodes-list");
-  list.innerHTML =
-    '<div class="loading-spinner-wrap active"><div class="spinner"></div></div>';
+  renderEpisodesSkeleton();
   const stale = () =>
     requestId !== uiState.episodeRequest ||
     appState.detailItem !== requestedDetail ||
@@ -2160,8 +2323,13 @@ async function fetchEps(tvId, sNum) {
       .join("");
   } catch (e) {
     if (stale()) return;
-    list.innerHTML =
-      '<div class="empty-state"><svg width="60" height="60" viewBox="0 0 24 24" fill="none" stroke="#ff4444" stroke-width="1"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg><h3 style="color:#ff4444">Failed to load</h3><p>Please try again later.</p><button class="btn-hero btn-gray" style="margin-top: 20px;" onclick="closeDetail()">Go Back</button></div>';
+    list.innerHTML = errorMarkup(
+      "Failed to load episodes",
+      "We couldn't reach this season. Try again.",
+      '<button type="button" class="btn-hero btn-gray" style="margin-top:10px;" onclick="closeDetail()">Go Back</button>',
+      true,
+    );
+    bindRetry(list, () => fetchEps(tvId, sNum));
   }
 }
 
@@ -2325,8 +2493,7 @@ async function applyFilter(genreId, genreName) {
   document.getElementById("search-heading").innerHTML =
     `Movies & Shows: <span>${escapeHtml(genreName)}</span>`;
   const grid = document.getElementById("search-grid");
-  grid.innerHTML =
-    '<div class="loading-spinner-wrap active" style="grid-column: 1 / -1;"><div class="spinner"></div></div>';
+  renderGridSkeleton(grid);
 
   try {
     const params = { with_genres: genreId };
@@ -2350,8 +2517,12 @@ async function applyFilter(genreId, genreName) {
     searchState.items = items;
     renderResultGrid();
   } catch (e) {
-    grid.innerHTML =
-      '<div class="empty-state" style="grid-column: 1 / -1;"><svg width="60" height="60" viewBox="0 0 24 24" fill="none" stroke="#ff4444" stroke-width="1"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg><h3 style="color:#ff4444">Something went wrong</h3><p>Please try again later.</p><button class="btn-hero btn-white" style="margin-top: 20px;" onclick="navTo(\'home\')">Browse Home</button></div>';
+    grid.innerHTML = `<div style="grid-column: 1 / -1;">${errorMarkup(
+      "Something went wrong",
+      "We couldn't load this genre. Try again.",
+      '<button type="button" class="btn-hero btn-gray" style="margin-top:10px;" onclick="navTo(\'home\')">Browse Home</button>',
+    )}</div>`;
+    bindRetry(grid, () => applyFilter(genreId, genreName));
   }
 }
 
@@ -2413,8 +2584,7 @@ async function doSearch(q) {
   document.getElementById("search-heading").innerHTML =
     `Search results for "<span>${escapeHtml(q)}</span>"`;
   const grid = document.getElementById("search-grid");
-  grid.innerHTML =
-    '<div class="loading-spinner-wrap active" style="grid-column: 1 / -1;"><div class="spinner"></div></div>';
+  renderGridSkeleton(grid);
 
   try {
     const data = await tmdb("/search/multi", { query: q });
@@ -2430,8 +2600,12 @@ async function doSearch(q) {
     searchState.items = items;
     renderResultGrid();
   } catch (e) {
-    grid.innerHTML =
-      '<div class="empty-state" style="grid-column: 1 / -1;"><svg width="60" height="60" viewBox="0 0 24 24" fill="none" stroke="#ff4444" stroke-width="1"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg><h3 style="color:#ff4444">Something went wrong</h3><p>Please try again later.</p><button class="btn-hero btn-white" style="margin-top: 20px;" onclick="document.getElementById(\'search-clear\').click()">Clear Search</button></div>';
+    grid.innerHTML = `<div style="grid-column: 1 / -1;">${errorMarkup(
+      "Something went wrong",
+      "We couldn't finish this search. Try again.",
+      '<button type="button" class="btn-hero btn-gray" style="margin-top:10px;" onclick="document.getElementById(\'search-clear\').click()">Clear Search</button>',
+    )}</div>`;
+    bindRetry(grid, () => doSearch(q));
   }
 }
 
@@ -2581,13 +2755,8 @@ function moveSuggestion(dir) {
 
 function getMyList() {
   if (appState.myListCache) return appState.myListCache;
-  let list = [];
-  try {
-    const parsed = JSON.parse(safeStorageGet("vk_mylist") || "[]");
-    if (Array.isArray(parsed)) list = parsed;
-  } catch (_) {}
-  appState.myListCache = list;
-  return list;
+  appState.myListCache = readJsonArray("vk_mylist");
+  return appState.myListCache;
 }
 
 function isInMyList(id, type) {
@@ -2655,7 +2824,7 @@ function showMyList() {
 }
 
 function saveHistory(item) {
-  let h = JSON.parse(safeStorageGet("vk_hist") || "[]");
+  let h = readJsonArray("vk_hist");
   h = h.filter(
     (x) => !(String(x.id) === String(item.id) && x.type === item.type),
   );
@@ -2687,7 +2856,7 @@ function removeProgressForItem(item) {
 }
 
 function removeFromContinueWatching(item) {
-  const h = JSON.parse(safeStorageGet("vk_hist") || "[]").filter(
+  const h = readJsonArray("vk_hist").filter(
     (x) => !(String(x.id) === String(item.id) && x.type === item.type),
   );
   safeStorageSet("vk_hist", JSON.stringify(h));
@@ -2701,7 +2870,7 @@ function removeFromContinueWatching(item) {
 function buildContinueRow() {
   const old = document.querySelector('[data-rowid="continue"]');
   if (old) old.remove();
-  const h = JSON.parse(safeStorageGet("vk_hist") || "[]").filter((x) => {
+  const h = readJsonArray("vk_hist").filter((x) => {
     const p = getProgress(x.id, x.type);
     return p && ((p.currentTime || 0) > 0 || (p.progress || 0) > 0);
   });
