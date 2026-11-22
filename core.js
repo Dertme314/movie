@@ -152,6 +152,18 @@ playerState.source = resolvePlayerSource();
 function providerLabel() {
   return (PROVIDERS[playerState.source] || PROVIDERS.vidlink || PROVIDERS.vidy).label;
 }
+// pls dont steal my api key, i worked hard for it technically this was supposed to be delete a while ago but i still need it for testing so i guess ill leave it here for now
+
+const IS_LOCAL =
+  location.hostname === "localhost" ||
+  location.hostname === "127.0.0.1" ||
+  location.protocol === "file:";
+
+const API_KEY = IS_LOCAL ? "85134f05e0f15fe779e23cd56c1a08d5" : null;
+
+const BASE = IS_LOCAL ? "https://api.themoviedb.org/3" : "";
+
+
 const HTML_ESCAPES = {
   "&": "&amp;",
   "<": "&lt;",
@@ -348,8 +360,17 @@ const CACHE_TTL = 30 * 60 * 1000;
 
 
 async function tmdb(ep, extra = {}) {
-  const params = new URLSearchParams({ ep, ...extra });
-  const url = `/api/tmdb?${params.toString()}`;
+  let url;
+  if (IS_LOCAL) {
+    const sep = ep.includes("?") ? "&" : "?";
+    url = `${BASE}${ep}${sep}api_key=${API_KEY}&language=en-US`;
+    Object.entries(extra).forEach(
+      ([k, v]) => (url += `&${k}=${encodeURIComponent(v)}`),
+    );
+  } else {
+    const params = new URLSearchParams({ ep, ...extra });
+    url = `/api/tmdb?${params.toString()}`;
+  }
 
   const cacheKey = "tmdb_" + ep + JSON.stringify(extra);
   if (!Object.keys(extra).includes("query")) {

@@ -2,8 +2,9 @@
 node_modules/
 
 # Environment & secrets
-.env*
-!.env.example
+.env
+.env.local
+.env*.local
 
 # Vercel
 .vercel
