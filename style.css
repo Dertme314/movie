@@ -1926,6 +1926,16 @@ img {
     text-overflow: ellipsis;
 }
 
+.card-resume {
+    font-size: .58rem;
+    font-weight: 700;
+    color: #fff;
+    margin-top: 2px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
 .card-tags {
     font-size: .58rem;
     color: #888;
@@ -2482,8 +2492,8 @@ img {
     color: #b7b7b7;
     font-size: .64rem;
     font-weight: 600;
-    text-transform: uppercase;
     letter-spacing: .35px;
+    white-space: nowrap;
 }
 
 .ep-card.watched .ep-index {

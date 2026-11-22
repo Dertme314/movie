@@ -105,6 +105,7 @@ const playerState = {
   current: null,
   isOpen: false,
   tipTimer: null,
+  mountTimer: null,
 };
 
 function resolvePlayerSource() {
@@ -334,6 +335,7 @@ const appState = {
   hero: null,
   heroRequest: 0,
   detailItem: null,
+  detailSeason: null,
   trending: null,
   myListCache: null,
 };
@@ -360,6 +362,11 @@ const uiState = {
   listSort: "recent",
   syncTimer: null,
   toastTimer: null,
+  detailSwitchTimer: null,
+  detailRequest: 0,
+  episodeRequest: 0,
+  detailReturnFocus: null,
+  playerReturnFocus: null,
 };
 
 function resetSearchState() {
@@ -384,6 +391,95 @@ function resetSearchState() {
 
   const sentinel = document.getElementById("infinite-scroll-sentinel");
   if (sentinel) sentinel.style.display = "";
+}
+
+const OVERLAY_SELECTOR =
+  ".detail-overlay, .player-overlay, .trailer-overlay, .legal-overlay, .sync-overlay";
+
+function isInsideOverlay(el) {
+  return Boolean(el && el.closest && el.closest(OVERLAY_SELECTOR));
+}
+
+function rememberReturnFocus(slot, explicit = null) {
+  const el = explicit || document.activeElement;
+  if (
+    el &&
+    el !== document.body &&
+    !isInsideOverlay(el) &&
+    typeof el.focus === "function"
+  )
+    uiState[slot] = el;
+}
+
+function restoreReturnFocus(slot) {
+  const el = uiState[slot];
+  uiState[slot] = null;
+  if (el && typeof el.focus === "function" && el.isConnected !== false)
+    el.focus();
+}
+
+// Rebuilding the Continue Watching row must not yank the user away from the
+// carousel item they were looking at when they closed the player.
+function preserveViewportDuring(fn) {
+  const y = typeof window.scrollY === "number" ? window.scrollY : 0;
+  const tracks = Array.from(document.querySelectorAll(".slider-track")).map(
+    (track) => [track, track.scrollLeft],
+  );
+  const continueTrack = document.querySelector(
+    '[data-rowid="continue"] .slider-track',
+  );
+  const continueLeft = continueTrack ? continueTrack.scrollLeft : null;
+  const result = fn();
+  if (typeof window.scrollTo === "function") window.scrollTo(0, y);
+  tracks.forEach(([track, left]) => {
+    if (track && track.isConnected !== false) track.scrollLeft = left;
+  });
+  if (continueLeft !== null) {
+    const next = document.querySelector('[data-rowid="continue"] .slider-track');
+    if (next) next.scrollLeft = continueLeft;
+  }
+  return result;
+}
+
+// Escape must only ever dismiss one layer: search UI, then nested modals,
+// then the player/detail underneath them.
+function closeTopmostModal() {
+  const suggestions = document.getElementById("search-suggestions");
+  const searchWrap = document.getElementById("search-wrapper");
+  if (suggestions && suggestions.classList.contains("active")) {
+    hideSuggestions();
+    return true;
+  }
+  if (searchWrap && searchWrap.classList.contains("open")) {
+    searchWrap.classList.remove("open", "has-text");
+    const input = document.getElementById("search-input");
+    if (input) {
+      input.value = "";
+      input.blur();
+    }
+    doSearch("");
+    hideSuggestions();
+    return true;
+  }
+  const layers = [
+    ["trailer-overlay", closeTrailer],
+    ["legal-overlay", closeLegalModal],
+    ["sync-overlay", closeSyncModal],
+    ["player-overlay", closePlayer],
+    ["detail-overlay", closeDetail],
+  ];
+  for (const [id, close] of layers) {
+    const el = document.getElementById(id);
+    if (el && el.classList.contains("active")) {
+      close();
+      return true;
+    }
+  }
+  return false;
+}
+
+function myListKey(id, type) {
+  return `${type}_${id}`;
 }
 
 const BASE_TITLE = "Dert — Movies & TV Shows";
@@ -1060,11 +1156,11 @@ function wireCardDelegation() {
       } else if (action === "remove-continue") {
         removeFromContinueWatching(item);
       } else if (action === "info") {
-        openDetail(item);
+        openDetail(item, true, card);
       }
       return;
     }
-    openDetail(item);
+    openDetail(item, true, card);
   });
 
   document.addEventListener("keydown", (e) => {
@@ -1076,7 +1172,7 @@ function wireCardDelegation() {
     const data = cardItems.get(card);
     if (!data) return;
     e.preventDefault();
-    openDetail(data.item);
+    openDetail(data.item, true, card);
   });
 }
 
@@ -1135,6 +1231,7 @@ function makeCard(item, badgeType, idx, options = {}) {
     card.appendChild(bar);
   }
 
+  const resume = resumeDescriptor(item);
   const genres = genreNames(item.genreIds).slice(0, 3).join(" · ");
   const panel = document.createElement("div");
   panel.className = "card-panel";
@@ -1164,6 +1261,7 @@ function makeCard(item, badgeType, idx, options = {}) {
           : ""}
         ${item.rating ? `<div class="card-rating">★ ${escapeHtml(item.rating)}</div>` : ""}
         <div class="card-name">${escapeHtml(item.title)}</div>
+        ${resume ? `<div class="card-resume">${escapeHtml(resume.label)}</div>` : ""}
         ${genres ? `<div class="card-tags">${escapeHtml(genres)}</div>` : ""}`;
   card.appendChild(panel);
   cardItems.set(card, { item, options });
@@ -1388,14 +1486,21 @@ function renderHero() {
   if (playBtn) {
     const needsTrailer = heroNeedsTrailer(hero);
     const useTrailer = needsTrailer && hero.trailerKey;
+    const resume = useTrailer ? null : resumeDescriptor(hero);
     const label = playBtn.querySelector("span");
-    if (label) label.textContent = useTrailer ? "Play Trailer" : "Play";
+    if (label)
+      label.textContent = useTrailer
+        ? "Play Trailer"
+        : resume
+        ? resume.label
+        : "Play";
     playBtn.style.display = needsTrailer && !hero.trailerKey ? "none" : "";
     playBtn.onclick = useTrailer
       ? () => openTrailer(hero.trailerKey)
-      : () => playContent(hero);
+      : () => playContent(hero, resume?.season, resume?.episode);
   }
-  document.getElementById("hero-info-btn").onclick = () => openDetail(hero);
+  document.getElementById("hero-info-btn").onclick = (e) =>
+    openDetail(hero, true, e.currentTarget);
 }
 
 function syncDetailTitle(item) {
@@ -1420,6 +1525,7 @@ function setupDetailPlayBtn(item, details) {
   const pb = document.getElementById("detail-play-btn");
   if (!pb) return;
   const pr = getProgress(item.id, item.type);
+  const resume = resumeDescriptor(item);
   const availability = playbackStatus(item);
   if (NOT_PLAYABLE.includes(availability)) {
     const span = pb.querySelector("span");
@@ -1453,15 +1559,17 @@ function setupDetailPlayBtn(item, details) {
       ? next
         ? `Next: S${next.season}:E${next.episode}`
         : "Play"
-      : `Resume S${pr.season}:E${pr.episode}`;
+      : resume
+      ? resume.label
+      : "Play";
     pb.onclick = () =>
       playContent(
         item,
         finished ? (next ? next.season : undefined) : pr.season,
         finished ? (next ? next.episode : undefined) : pr.episode,
       );
-  } else if (pr && pr.currentTime > 0 && (pr.progress || 0) < 95) {
-    pb.querySelector("span").textContent = "Resume";
+  } else if (resume) {
+    pb.querySelector("span").textContent = resume.label;
     pb.onclick = () => playContent(item);
   } else {
     pb.querySelector("span").textContent = "Play";
@@ -1507,9 +1615,16 @@ function syncDetailUnreleased(item, status) {
   }
 }
 
-async function openDetail(item, updateUrl = true) {
+async function openDetail(item, updateUrl = true, focusEl = null) {
   if (!item) return;
+  const requestId = ++uiState.detailRequest;
+  if (uiState.detailSwitchTimer) {
+    clearTimeout(uiState.detailSwitchTimer);
+    uiState.detailSwitchTimer = null;
+  }
+  rememberReturnFocus("detailReturnFocus", focusEl);
   appState.detailItem = item;
+  appState.detailSeason = null;
   setDocumentTitle(item.year ? `${item.title} (${item.year})` : item.title);
 
   if (updateUrl) {
@@ -1592,7 +1707,8 @@ async function openDetail(item, updateUrl = true) {
       tmdb(`/${item.type}/${item.id}/similar`),
       tmdb(`/${item.type}/${item.id}/videos`).catch(() => ({ results: [] })),
     ]);
-    if (appState.detailItem !== item) return;
+    if (requestId !== uiState.detailRequest || appState.detailItem !== item)
+      return;
 
     item.titleLogo = pickTitleLogo(det);
     item.certification = pickCertification(det, item.type);
@@ -1672,9 +1788,26 @@ async function openDetail(item, updateUrl = true) {
           .join("");
         const sp = getProgress(item.id, "tv");
         if (sp && sp.season) pick.value = sp.season;
-        pick.onchange = () => fetchEps(item.id, +pick.value);
-        await fetchEps(item.id, +pick.value);
-        if (appState.detailItem !== item) return;
+        const selectedSeason = Number(pick.value);
+        appState.detailSeason = selectedSeason;
+        pick.onchange = () => {
+          const season = Number(pick.value);
+          if (uiState.detailSwitchTimer) clearTimeout(uiState.detailSwitchTimer);
+          // Coalesce rapid season changes; only the last selection renders.
+          uiState.detailSwitchTimer = setTimeout(() => {
+            uiState.detailSwitchTimer = null;
+            if (appState.detailItem !== item) return;
+            appState.detailSeason = season;
+            fetchEps(item.id, season);
+          }, 0);
+        };
+        await fetchEps(item.id, selectedSeason);
+        if (
+          requestId !== uiState.detailRequest ||
+          appState.detailItem !== item ||
+          appState.detailSeason !== selectedSeason
+        )
+          return;
         document.getElementById("episodes-section").classList.add("active");
       }
     }
@@ -1724,9 +1857,17 @@ async function openDetail(item, updateUrl = true) {
 }
 
 function closeDetail(updateUrl = true) {
+  if (uiState.detailSwitchTimer) {
+    clearTimeout(uiState.detailSwitchTimer);
+    uiState.detailSwitchTimer = null;
+  }
+  // Invalidate any in-flight detail/episode fetch before tearing down state.
+  uiState.detailRequest++;
   document.getElementById("detail-overlay").classList.remove("active");
-  document.body.style.overflow = "";
+  syncBodyScrollLock();
   appState.detailItem = null;
+  appState.detailSeason = null;
+  restoreReturnFocus("detailReturnFocus");
   setPageTitle();
 
   if (updateUrl) {
@@ -1962,12 +2103,17 @@ function playCurrentDetailEpisode(season, episode) {
 
 async function fetchEps(tvId, sNum) {
   const requestedDetail = appState.detailItem;
+  const requestId = ++uiState.episodeRequest;
   const list = document.getElementById("episodes-list");
   list.innerHTML =
     '<div class="loading-spinner-wrap active"><div class="spinner"></div></div>';
+  const stale = () =>
+    requestId !== uiState.episodeRequest ||
+    appState.detailItem !== requestedDetail ||
+    appState.detailSeason !== sNum;
   try {
     const d = await tmdb(`/tv/${tvId}/season/${sNum}`);
-    if (appState.detailItem !== requestedDetail) return;
+    if (stale()) return;
     const eps = d.episodes || [];
     if (!eps.length) {
       list.innerHTML =
@@ -1991,7 +2137,7 @@ async function fetchEps(tvId, sNum) {
         const isDone = pct >= 95;
         const isCurrent = !isDone && pct > 0;
         return `
-                <div class="ep-card${isDone ? " watched" : ""}${isCurrent ? " current" : ""}" tabindex="0" role="button" aria-label="Play episode ${ep.episode_number}: ${escapeHtml(ep.name) || "Episode " + ep.episode_number}" onkeydown="if(event.key==='Enter'||event.key===' ') { event.preventDefault(); this.click(); }" onclick="playCurrentDetailEpisode(${sNum},${ep.episode_number})">
+                <div class="ep-card${isDone ? " watched" : ""}${isCurrent ? " current" : ""}" tabindex="0" role="button" aria-label="${isCurrent ? `Resume S${sNum}:E${ep.episode_number}: ` : `Play episode ${ep.episode_number}: `}${escapeHtml(ep.name) || "Episode " + ep.episode_number}" onkeydown="if(event.key==='Enter'||event.key===' ') { event.preventDefault(); this.click(); }" onclick="playCurrentDetailEpisode(${sNum},${ep.episode_number})">
                     <div class="ep-index">${ep.episode_number}</div>
                     <div class="ep-thumb" style="background-image:url(${escapeHtml(still)})">
                         <div class="ep-play-overlay"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg></div>
@@ -1999,7 +2145,7 @@ async function fetchEps(tvId, sNum) {
                     <div class="ep-info">
                         <div class="ep-info-top">
                             <span class="ep-name">${escapeHtml(ep.name) || "Episode " + ep.episode_number}</span>
-                            ${isDone ? '<span class="ep-done" aria-label="Watched">✓</span>' : isCurrent ? '<span class="ep-resume">Resume</span>' : ""}
+                            ${isDone ? '<span class="ep-done" aria-label="Watched">✓</span>' : isCurrent ? `<span class="ep-resume" title="Resume S${sNum}:E${ep.episode_number}">Resume S${sNum}:E${ep.episode_number}</span>` : ""}
                             <span class="ep-len">${escapeHtml(rt)}</span>
                         </div>
                         <div class="ep-synopsis">${escapeHtml(ep.overview || "")}</div>
@@ -2013,7 +2159,7 @@ async function fetchEps(tvId, sNum) {
       })
       .join("");
   } catch (e) {
-    if (appState.detailItem !== requestedDetail) return;
+    if (stale()) return;
     list.innerHTML =
       '<div class="empty-state"><svg width="60" height="60" viewBox="0 0 24 24" fill="none" stroke="#ff4444" stroke-width="1"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg><h3 style="color:#ff4444">Failed to load</h3><p>Please try again later.</p><button class="btn-hero btn-gray" style="margin-top: 20px;" onclick="closeDetail()">Go Back</button></div>';
   }
@@ -2069,6 +2215,9 @@ function playContent(item, season, episode, updateUrl = true) {
   playerState.isOpen = true;
 
   closeDetail(false);
+  // The detail close restored focus to the original card; capture it so
+  // closing the player lands the keyboard cursor back on that same card.
+  rememberReturnFocus("playerReturnFocus");
   const episodeLabel =
     item.type === "tv" && s && e ? ` S${s}E${e}` : "";
   setDocumentTitle(`Watching ${item.title}${episodeLabel}`);
@@ -2089,8 +2238,15 @@ function playContent(item, season, episode, updateUrl = true) {
 
   playerState.ignoreMessages = false;
 
-  setTimeout(() => {
+  // A quick close (or a second Play) must never let a stale timer inject an
+  // iframe and start audio in the background.
+  if (playerState.mountTimer) clearTimeout(playerState.mountTimer);
+  const mountItem = playerState.current;
+  playerState.mountTimer = setTimeout(() => {
+    playerState.mountTimer = null;
+    if (!playerState.isOpen || playerState.current !== mountItem) return;
     const frame = document.getElementById("player-frame");
+    if (!frame) return;
     frame.innerHTML = `<iframe src="${url}" allow="encrypted-media; autoplay *; fullscreen *; picture-in-picture" allowfullscreen></iframe>`;
   }, 150);
 
@@ -2108,6 +2264,10 @@ function playContent(item, season, episode, updateUrl = true) {
 }
 
 function destroyPlayerFrame() {
+  if (playerState.mountTimer) {
+    clearTimeout(playerState.mountTimer);
+    playerState.mountTimer = null;
+  }
   playerState.isOpen = false;
   playerState.ignoreMessages = true;
   playerState.current = null;
@@ -2126,8 +2286,9 @@ function closePlayer(updateUrl = true) {
   playerState.ignoreMessages = true;
   destroyPlayerFrame();
   document.getElementById("player-overlay").classList.remove("active");
-  document.body.style.overflow = "";
-  buildContinueRow();
+  syncBodyScrollLock();
+  preserveViewportDuring(() => buildContinueRow());
+  restoreReturnFocus("playerReturnFocus");
   setPageTitle();
 
   if (updateUrl) {
@@ -2430,16 +2591,14 @@ function getMyList() {
 }
 
 function isInMyList(id, type) {
-  return getMyList().some(
-    (i) => String(i.id) === String(id) && i.type === type,
-  );
+  const key = myListKey(id, type);
+  return getMyList().some((i) => myListKey(i.id, i.type) === key);
 }
 
 function toggleMyList(item) {
   const ls = [...getMyList()];
-  const idx = ls.findIndex(
-    (i) => String(i.id) === String(item.id) && i.type === item.type,
-  );
+  const key = myListKey(item.id, item.type);
+  const idx = ls.findIndex((i) => myListKey(i.id, i.type) === key);
   if (idx >= 0) {
     ls.splice(idx, 1);
     showToast("Removed from My List");
@@ -2660,7 +2819,36 @@ function getProgress(id, type, season, episode) {
       ? `vk_p_tv_${id}_s${season}_e${episode}`
       : `vk_p_${type}_${id}`;
   const r = safeStorageGet(key);
-  return r ? JSON.parse(r) : null;
+  if (!r) return null;
+  try {
+    return JSON.parse(r);
+  } catch (_) {
+    safeStorageRemove(key);
+    return null;
+  }
+}
+
+// Single source of truth for "Resume" wording. Every surface (hero, card,
+// detail button, episode row) derives its label from this so they cannot
+// disagree about which episode a user was watching.
+function resumeDescriptor(item) {
+  if (!item) return null;
+  const pr = getProgress(item.id, item.type);
+  if (!pr || (pr.progress || 0) >= 95) return null;
+  if (item.type === "tv") {
+    const season = Number(pr.season);
+    const episode = Number(pr.episode);
+    if (!season || !episode) return null;
+    return {
+      label: `Resume S${season}:E${episode}`,
+      season,
+      episode,
+      progress: pr.progress || 0,
+    };
+  }
+  if ((pr.currentTime || 0) > 0)
+    return { label: "Resume", progress: pr.progress || 0 };
+  return null;
 }
 
 function navTo(page, updateUrl = true, refreshHero = true) {
@@ -2954,6 +3142,10 @@ function wireListeners() {
       return;
     }
     if (e.key === "Escape") {
+      // Handle search locally so the global Escape chain doesn't also close
+      // a modal that happens to be open behind the search box.
+      e.preventDefault();
+      e.stopPropagation();
       si.value = "";
       sw.classList.remove("open");
       sw.classList.remove("has-text");
@@ -3056,23 +3248,7 @@ function wireListeners() {
     }
 
     if (e.key !== "Escape") return;
-    const trailerOverlay = document.getElementById("trailer-overlay");
-    const legalOverlay = document.getElementById("legal-overlay");
-    const syncOverlay = document.getElementById("sync-overlay");
-    if (trailerOverlay && trailerOverlay.classList.contains("active"))
-      closeTrailer();
-    else if (legalOverlay && legalOverlay.classList.contains("active"))
-      closeLegalModal();
-    else if (syncOverlay && syncOverlay.classList.contains("active"))
-      closeSyncModal();
-    else if (
-      document.getElementById("player-overlay").classList.contains("active")
-    )
-      closePlayer();
-    else if (
-      document.getElementById("detail-overlay").classList.contains("active")
-    )
-      closeDetail();
+    closeTopmostModal();
   };
 
   window.addEventListener("beforeunload", (e) => {
@@ -3393,13 +3569,17 @@ function wireSettingsActions() {
 }
 
 function syncBodyScrollLock() {
-  const detailOpen = document
-    .getElementById("detail-overlay")
-    ?.classList.contains("active");
-  const playerOpen = document
-    .getElementById("player-overlay")
-    ?.classList.contains("active");
-  document.body.style.overflow = detailOpen || playerOpen ? "hidden" : "";
+  const locked = [
+    "detail-overlay",
+    "player-overlay",
+    "trailer-overlay",
+    "legal-overlay",
+    "sync-overlay",
+  ].some((id) => {
+    const el = document.getElementById(id);
+    return el && el.classList.contains("active");
+  });
+  document.body.style.overflow = locked ? "hidden" : "";
 }
 
 function openSyncModal() {
