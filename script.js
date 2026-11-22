@@ -1011,6 +1011,14 @@ function wireNotifActions() {
 
 
 function wireSettingsActions() {
+  const discordLink = document.getElementById("feedback-discord");
+  if (discordLink) {
+    discordLink.onclick = () => {
+      document.getElementById("account-dropdown").classList.remove("open");
+      document.getElementById("nav-avatar").classList.remove("open");
+    };
+  }
+
   document.getElementById("settings-clear-history").onclick = (e) => {
     e.stopPropagation();
     settingsConfirm(e.currentTarget, () => {

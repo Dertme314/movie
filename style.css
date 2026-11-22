@@ -845,6 +845,19 @@ img {
     opacity: 1;
 }
 
+.discord-item {
+    color: #a8b4ff;
+}
+
+.discord-item svg {
+    opacity: .9;
+}
+
+.discord-item:hover {
+    background: rgba(114, 137, 218, .14);
+    color: #fff;
+}
+
 .account-version {
     padding: 10px 16px 12px;
     font-size: .68rem;
