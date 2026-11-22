@@ -4,25 +4,26 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport"
-        content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+        content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <meta name="theme-color" content="#141414">
     <meta name="mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="description" content="Dert is your premium destination to discover and track the best movies and TV shows online. Start exploring our vast catalog today.">
     <meta name="keywords" content="movies, tv shows, streaming, dert, cinema, watch online, free movies">
-    <meta property="og:title" content="Dert - Premium Movies & TV Shows">
+    <meta property="og:title" content="Dert — Movies & TV Shows">
     <meta property="og:description" content="Discover, track, and watch the best movies and TV shows on Dert.">
     <meta property="og:type" content="website">
     <meta name="twitter:card" content="summary_large_image">
-    <meta name="twitter:title" content="Dert Premium Movies & TV Shows">
+    <meta name="twitter:title" content="Dert — Movies & TV Shows">
     <meta name="twitter:description" content="Discover, track, and watch the best movies and TV shows on Dert.">
-    <title>Dert - Premium Movies & TV Shows</title>
+    <title>Dert — Movies & TV Shows</title>
     <link rel="icon" type="image/svg+xml" href="favicon.svg">
     <link rel="icon" type="image/png" href="favicon.png">
     <link rel="stylesheet" href="style.css">
     <link rel="manifest" href="manifest.json">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link rel="preconnect" href="https://image.tmdb.org" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&display=swap"
         rel="stylesheet">
     
@@ -42,6 +43,8 @@
             </div>
             <ul class="nav-links" id="nav-links">
                 <li class="nav-link active" data-page="home" tabindex="0" role="button">Home</li>
+                <li class="nav-link" data-page="movies" tabindex="0" role="button">Movies</li>
+                <li class="nav-link" data-page="tv" tabindex="0" role="button">TV Shows</li>
                 <li class="nav-link-dropdown" id="filter-wrapper">
                     <span class="nav-link" id="filter-btn" tabindex="0" role="button">Filter <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor" class="filter-caret"><path d="M7 10l5 5 5-5z" /></svg></span>
                     <div class="filter-dropdown" id="filter-dropdown">
@@ -66,7 +69,7 @@
                         <line x1="16.5" y1="16.5" x2="22" y2="22" />
                     </svg>
                 </button>
-                <input type="text" id="search-input" aria-label="Search movies, TV shows, and people" placeholder="Titles, people, genres" spellcheck="false"
+                <input type="text" id="search-input" aria-label="Search movies and TV shows" placeholder="Search movies and TV shows..." spellcheck="false"
                     autocomplete="off">
                 <button class="search-clear" id="search-clear" title="Clear search" aria-label="Clear search">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
@@ -201,7 +204,7 @@
                         </svg>
                         <span>Legal &amp; Disclaimer</span>
                     </button>
-                    <div class="account-version">v1.0.0 · Powered by TMDB</div>
+                    <div class="account-version">v1.1.1 · Powered by TMDB</div>
                 </div>
             </div>
         </div>
@@ -209,6 +212,8 @@
 
     <div class="mobile-dropdown" id="mobile-dropdown">
         <div class="mobile-dropdown-item active" data-page="home" tabindex="0" role="button">Home</div>
+        <div class="mobile-dropdown-item" data-page="movies" tabindex="0" role="button">Movies</div>
+        <div class="mobile-dropdown-item" data-page="tv" tabindex="0" role="button">TV Shows</div>
         <div class="mobile-dropdown-item" data-page="filter" tabindex="0" role="button">Filter</div>
         <div class="mobile-dropdown-item" data-page="mylist" tabindex="0" role="button"><span class="mylist-label">My List<span class="mylist-count hidden">0</span></span></div>
     </div>
@@ -240,15 +245,13 @@
         <div class="hero-content">
             <div class="hero-title-area">
                 <div class="hero-content-type" id="hero-badge">
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
-                        <path d="M4 4h16v16H4z" opacity=".3" />
-                        <path d="M20 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2z" />
-                    </svg>
                     <span id="hero-type-text">Movie</span>
                 </div>
+                <img class="hero-logo" id="hero-logo" alt="" style="display:none">
                 <h1 class="hero-title" id="hero-title"></h1>
             </div>
             <div class="hero-metadata" id="hero-metadata"></div>
+            <div class="hero-pick-label hidden" id="hero-pick-label"></div>
             <p class="hero-overview" id="hero-overview"></p>
             <div class="hero-actions">
                 <button class="btn-hero btn-white" id="hero-play-btn">
@@ -266,11 +269,10 @@
                     <span>More Info</span>
                 </button>
             </div>
-            <div class="hero-pick-label hidden" id="hero-pick-label"></div>
         </div>
         <div class="hero-age-rating" id="hero-age">
             <div class="age-divider"></div>
-            <span class="age-text">TV-MA</span>
+            <span class="age-text"></span>
         </div>
     </header>
 
@@ -322,7 +324,7 @@
     <main id="main-rows"></main>
 
     <footer>
-        <p class="footer-copy">© <span id="footer-year">2026</span> Dert~uwu Powered by TMDB</p>
+        <p class="footer-copy">© <span id="footer-year">2026</span> Dert · Powered by TMDB</p>
         <button class="footer-legal-link" id="legal-open" type="button">Legal &amp; Disclaimer</button>
         <script>document.getElementById('footer-year').textContent = new Date().getFullYear();</script>
     </footer>
@@ -340,6 +342,7 @@
             <div class="detail-hero" id="detail-hero">
                 <div class="detail-hero-fade"></div>
                 <div class="detail-hero-inner">
+                    <img class="detail-hero-logo" id="detail-logo" alt="" style="display:none">
                     <h1 class="detail-hero-title" id="detail-title"></h1>
                     <div class="detail-hero-buttons">
                         <button class="btn-hero btn-white" id="detail-play-btn">

@@ -35,12 +35,13 @@ const PROVIDERS = {
   vidy: {
     label: "Vidy",
     buildUrl({ type, id, season, episode, progress, color }) {
+      const c = color || "e50914";
       const progressParam =
         progress > 5 ? `&progress=${Math.floor(progress)}` : "";
       if (type === "tv") {
-        return `${VIDY_BASE}/tv/${id}/${season}/${episode}?color=${color}&autoplay=true&nextEpisode=true&episodeSelector=true&autoplayNextEpisode=true${progressParam}`;
+        return `${VIDY_BASE}/tv/${id}/${season}/${episode}?color=${c}&autoplay=true&nextEpisode=true&episodeSelector=true&autoplayNextEpisode=true${progressParam}`;
       }
-      return `${VIDY_BASE}/movie/${id}?color=${color}&autoplay=true${progressParam}`;
+      return `${VIDY_BASE}/movie/${id}?color=${c}&autoplay=true${progressParam}`;
     },
   },
   vidsrc: {
@@ -59,25 +60,72 @@ const PROVIDERS = {
   },
 };
 
+// Storage can throw SecurityError (blocked cookies) or QuotaExceededError
+// (full/private-mode storage). Keep every localStorage touch behind helpers.
+function safeStorageGet(key) {
+  try {
+    return localStorage.getItem(key);
+  } catch (_) {
+    return null;
+  }
+}
+
+function safeStorageSet(key, value) {
+  try {
+    localStorage.setItem(key, value);
+  } catch (_) {}
+}
+
+function safeStorageRemove(key) {
+  try {
+    localStorage.removeItem(key);
+  } catch (_) {}
+}
+
+function safeStorageKeys() {
+  try {
+    return Object.keys(localStorage);
+  } catch (_) {
+    try {
+      const keys = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (key) keys.push(key);
+      }
+      return keys;
+    } catch (_) {
+      return [];
+    }
+  }
+}
+
+const playerState = {
+  source: null,
+  ignoreMessages: false,
+  current: null,
+  isOpen: false,
+  tipTimer: null,
+};
+
 function resolvePlayerSource() {
-  const migrated = localStorage.getItem("vk_player_default_vidlink_v1");
+  const migrated = safeStorageGet("vk_player_default_vidlink_v1");
   if (!migrated) {
-    localStorage.setItem("vk_player_default_vidlink_v1", "1");
-    localStorage.setItem("vk_player", "vidlink");
+    safeStorageSet("vk_player_default_vidlink_v1", "1");
+    safeStorageSet("vk_player", "vidlink");
     return "vidlink";
   }
-  const stored = localStorage.getItem("vk_player");
+  const stored = safeStorageGet("vk_player");
   if (stored && PROVIDERS[stored]) return stored;
-  localStorage.setItem("vk_player", "vidlink");
+  safeStorageSet("vk_player", "vidlink");
   return "vidlink";
 }
 
-let playerSource = resolvePlayerSource();
+playerState.source = resolvePlayerSource();
 
 function providerLabel() {
-  return (PROVIDERS[playerSource] || PROVIDERS.vidlink || PROVIDERS.vidy).label;
+  return (PROVIDERS[playerState.source] || PROVIDERS.vidlink || PROVIDERS.vidy).label;
 }
-
+// pls dont steal my api key, i worked hard for it technically this was supposed to be delete a while ago but i still need it for testing so i guess ill leave it here for now
 const IS_LOCAL =
   location.hostname === "localhost" ||
   location.hostname === "127.0.0.1" ||
@@ -85,11 +133,17 @@ const IS_LOCAL =
 const API_KEY = IS_LOCAL ? "85134f05e0f15fe779e23cd56c1a08d5" : null;
 const BASE = IS_LOCAL ? "https://api.themoviedb.org/3" : "";
 
+const HTML_ESCAPES = {
+  "&": "&amp;",
+  "<": "&lt;",
+  ">": "&gt;",
+  '"': "&quot;",
+  "'": "&#39;",
+};
+
 function escapeHtml(str) {
   if (!str) return "";
-  const div = document.createElement("div");
-  div.textContent = str;
-  return div.innerHTML;
+  return String(str).replace(/[&<>"']/g, (ch) => HTML_ESCAPES[ch]);
 }
 
 const ROWS = [
@@ -275,27 +329,94 @@ function parseHash(hashStr) {
   return { mode: "page", page: "home" };
 }
 
-let currentPage = "home";
-let heroItem = null;
-let detailCurrent = null;
-let searchDebounce = null;
-let suggestDebounce = null;
-let filterCurrent = null;
-let lastSearchQuery = "";
-let searchPage = 1;
-let filterPage = 1;
-let resultItems = [];
-let resultType = "all";
-let resultSort = "rating";
-let isFetchingMore = false;
-let ignoreProgress = false;
-let nowPlaying = null;
-let isPlayerOpen = false;
-let playerTipTimer = null;
+const appState = {
+  page: "home",
+  hero: null,
+  heroRequest: 0,
+  detailItem: null,
+  trending: null,
+  myListCache: null,
+};
+
+const searchState = {
+  searchTimer: null,
+  suggestTimer: null,
+  filter: null,
+  query: "",
+  page: 1,
+  filterPaging: 1,
+  items: [],
+  type: "all",
+  sort: "rating",
+  fetchingMore: false,
+};
+
+const tasteState = {
+  profileCache: null,
+  candidatesCache: null,
+};
+
+const uiState = {
+  listSort: "recent",
+  syncTimer: null,
+  toastTimer: null,
+};
+
+function resetSearchState() {
+  clearTimeout(searchState.searchTimer);
+  clearTimeout(searchState.suggestTimer);
+  searchState.searchTimer = null;
+  searchState.suggestTimer = null;
+  searchState.filter = null;
+  searchState.query = "";
+  searchState.page = 1;
+  searchState.filterPaging = 1;
+  searchState.items = [];
+  searchState.type = "all";
+  searchState.sort = "rating";
+  searchState.fetchingMore = false;
+
+  const sortSelect = document.getElementById("result-sort");
+  if (sortSelect) sortSelect.value = "rating";
+  document.querySelectorAll("#result-type button").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.type === "all");
+  });
+
+  const sentinel = document.getElementById("infinite-scroll-sentinel");
+  if (sentinel) sentinel.style.display = "";
+}
+
+const BASE_TITLE = "Dert — Movies & TV Shows";
+const PAGE_TITLES = {
+  home: "",
+  movies: "Movies",
+  tv: "TV Shows",
+  mylist: "My List",
+  filter: "Browse",
+};
+
+function setDocumentTitle(label) {
+  document.title = label ? `${label} — Dert` : BASE_TITLE;
+}
+
+function setPageTitle() {
+  const searchPage = document.getElementById("search-page");
+  if (searchPage?.classList.contains("active")) {
+    if (searchState.filter) {
+      setDocumentTitle(searchState.filter.name);
+      return;
+    }
+    if (searchState.query) {
+      setDocumentTitle(`Search: ${searchState.query}`);
+      return;
+    }
+  }
+  setDocumentTitle(PAGE_TITLES[appState.page]);
+}
 
 function resetPlayerTipTimer(delay = 9000) {
-  if (playerTipTimer) clearTimeout(playerTipTimer);
-  playerTipTimer = setTimeout(() => {
+  if (playerState.tipTimer) clearTimeout(playerState.tipTimer);
+  playerState.tipTimer = setTimeout(() => {
     const topActions = document.querySelector(".player-top-actions");
     if (topActions) topActions.classList.add("faded");
   }, delay);
@@ -303,9 +424,9 @@ function resetPlayerTipTimer(delay = 9000) {
 
 function cyclePlayerSource(reloadIfPlaying = true) {
   const ids = Object.keys(PROVIDERS);
-  const next = ids[(ids.indexOf(playerSource) + 1) % ids.length];
-  playerSource = PROVIDERS[next] ? next : "vidlink";
-  localStorage.setItem("vk_player", playerSource);
+  const next = ids[(ids.indexOf(playerState.source) + 1) % ids.length];
+  playerState.source = PROVIDERS[next] ? next : "vidlink";
+  safeStorageSet("vk_player", playerState.source);
 
   const lbl = providerLabel();
   const playerText = document.getElementById("player-source-text");
@@ -315,14 +436,14 @@ function cyclePlayerSource(reloadIfPlaying = true) {
 
   showToast(`Player set to ${lbl}`);
 
-  if (reloadIfPlaying && nowPlaying && isPlayerOpen) {
-    const s = nowPlaying.season || 1;
-    const e = nowPlaying.episode || 1;
-    const resumeAt = getResumePosition(nowPlaying.id, nowPlaying.type, s, e);
-    const provider = PROVIDERS[playerSource] || PROVIDERS.vidlink || PROVIDERS.vidy;
+  if (reloadIfPlaying && playerState.current && playerState.isOpen) {
+    const s = playerState.current.season || 1;
+    const e = playerState.current.episode || 1;
+    const resumeAt = getResumePosition(playerState.current.id, playerState.current.type, s, e);
+    const provider = PROVIDERS[playerState.source] || PROVIDERS.vidlink || PROVIDERS.vidy;
     const url = provider.buildUrl({
-      type: nowPlaying.type,
-      id: nowPlaying.id,
+      type: playerState.current.type,
+      id: playerState.current.id,
       season: s,
       episode: e,
       progress: resumeAt,
@@ -377,47 +498,143 @@ async function tmdb(ep, extra = {}) {
   return data;
 }
 
+const UNRELEASED_STATUSES = [
+  "Rumored",
+  "Planned",
+  "In Production",
+  "Post Production",
+  "Canceled",
+];
+const HOME_RELEASE_TYPES = [4, 5, 6]; // Digital, Physical, TV
+const NOT_PLAYABLE = ["unreleased", "premiere", "theatrical"];
+
+function parseReleaseDate(value) {
+  if (!value) return null;
+  const raw = String(value);
+  const d = new Date(raw.length === 10 ? `${raw}T00:00:00` : raw);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
 function isRecent(dateStr, days = 14) {
-  if (!dateStr) return false;
-  const date = new Date(dateStr);
-  if (Number.isNaN(date.getTime())) return false;
+  const date = parseReleaseDate(dateStr);
+  if (!date) return false;
   const diff = (Date.now() - date.getTime()) / (1000 * 60 * 60 * 24);
   return diff >= 0 && diff <= days;
 }
 
 function isUnreleased(item) {
   if (!item) return false;
-  if (
-    ["Post Production", "In Production", "Planned", "Rumored"].includes(
-      item.releaseStatus,
-    )
-  )
-    return true;
-  if (!item.date) return false;
-  const raw = String(item.date);
-  const d = new Date(raw.length === 10 ? `${raw}T00:00:00` : raw);
-  return !Number.isNaN(d.getTime()) && d.getTime() > Date.now();
+  if (UNRELEASED_STATUSES.includes(item.releaseStatus)) return true;
+  const date = parseReleaseDate(item.date);
+  return Boolean(date && date.getTime() > Date.now());
 }
 
 function releaseLabel(item) {
-  if (!item || !item.date) return "";
-  const raw = String(item.date);
-  const d = new Date(raw.length === 10 ? `${raw}T00:00:00` : raw);
-  if (Number.isNaN(d.getTime()) || d.getTime() <= Date.now()) return "";
-  return d.toLocaleDateString(undefined, {
+  const date = parseReleaseDate(item?.date);
+  if (!date || date.getTime() <= Date.now()) return "";
+  return date.toLocaleDateString(undefined, {
     month: "short",
     day: "numeric",
     year: "numeric",
   });
 }
 
-function warnUnreleased(item) {
+// Vote counts curate recommendations; they say nothing about whether a title
+// can actually be played. Availability comes from status + release-date types.
+function pickReleaseInfo(data, type) {
+  if (type !== "movie") return null;
+  const regions = data?.release_dates?.results || [];
+  const us = regions.find((r) => r.iso_3166_1 === "US");
+  const usDated = us && (us.release_dates || []).some((d) => d.release_date);
+  const sources = usDated ? [us] : regions;
+  const dated = sources
+    .flatMap((r) => r.release_dates || [])
+    .map((d) => ({ type: Number(d.type), date: parseReleaseDate(d.release_date) }))
+    .filter((d) => d.type > 0 && d.date);
+  if (!dated.length) return null;
+
+  const now = Date.now();
+  const released = dated.filter((d) => d.date.getTime() <= now);
+  const within90Days = (d) => now - d.date.getTime() <= 90 * 86400000;
+  return {
+    releaseTypes: [...new Set(dated.map((d) => d.type))].sort((a, b) => a - b),
+    hasDigital: released.some((d) => d.type === 4),
+    hasHomeRelease: released.some((d) => HOME_RELEASE_TYPES.includes(d.type)),
+    premiereOnly: dated.every((d) => d.type === 1),
+    recentPremiere: released.some((d) => d.type === 1 && within90Days(d)),
+    recentTheatrical: released.some((d) => [2, 3].includes(d.type) && within90Days(d)),
+  };
+}
+
+function playbackStatus(item) {
+  if (!item) return "unknown";
+  if (isUnreleased(item)) return "unreleased";
+  if (item.type !== "movie") return "available";
+  const info = item.releaseInfo;
+  if (!info) return "unknown";
+  if (info.hasHomeRelease) return "available";
+  if (info.premiereOnly && info.recentPremiere) return "premiere";
+  if (info.recentTheatrical) return "theatrical";
+  // Older catalog titles often only list their theatrical date on TMDB.
+  return "available";
+}
+
+function unavailableMessage(item) {
+  if (item?.releaseStatus === "Canceled")
+    return `${item.title} was canceled and won't play.`;
+  const status = playbackStatus(item);
+  if (status === "premiere")
+    return `${item.title} has only premiered so far — a public release isn't confirmed.`;
+  if (status === "theatrical")
+    return `${item.title} is in theaters, not confirmed for streaming yet.`;
   const when = releaseLabel(item);
-  showToast(
-    when
-      ? `${item.title} isn't out yet releases ${when}. It likely won't play.`
-      : `${item.title} isn't out yet. It likely won't play.`,
+  return when
+    ? `${item.title} isn't out yet — releases ${when}. It likely won't play.`
+    : `${item.title} isn't out yet. It likely won't play.`;
+}
+
+function warnUnreleased(item) {
+  showToast(unavailableMessage(item));
+}
+
+// Detail requests include artwork, ratings, and trailers in one round trip.
+const DETAIL_EXTRA = {
+  append_to_response: "images,release_dates,content_ratings,videos",
+  include_image_language: "en,null",
+};
+
+function pickTitleLogo(data) {
+  const logos = data?.images?.logos || [];
+  const logo =
+    logos.find((l) => l.iso_639_1 === "en" && l.file_path) ||
+    logos.find((l) => l.file_path);
+  return logo ? `${IMG}/w500${logo.file_path}` : null;
+}
+
+function pickCertification(data, type) {
+  if (type === "tv") {
+    const us = (data?.content_ratings?.results || []).find(
+      (r) => r.iso_3166_1 === "US",
+    );
+    return us?.rating || null;
+  }
+  const us = (data?.release_dates?.results || []).find(
+    (r) => r.iso_3166_1 === "US",
   );
+  return (us?.release_dates || []).find((d) => d.certification)?.certification || null;
+}
+
+function pickTrailer(data) {
+  const vids = (data?.videos?.results || []).filter((v) => v.site === "YouTube");
+  const trailer =
+    vids.find((v) => v.type === "Trailer" && v.official) ||
+    vids.find((v) => v.type === "Trailer") ||
+    vids.find((v) => v.type === "Teaser");
+  return trailer?.key || null;
+}
+
+function heroNeedsTrailer(item) {
+  return NOT_PLAYABLE.includes(playbackStatus(item));
 }
 
 function norm(item, fallback) {
@@ -429,12 +646,21 @@ function norm(item, fallback) {
     type: mt,
     poster: item.poster_path ? `${IMG}/w500${item.poster_path}` : null,
     backdrop: item.backdrop_path ? `${IMG}/w1280${item.backdrop_path}` : null,
+    backdropOriginal: item.backdrop_path
+      ? `${IMG}/original${item.backdrop_path}`
+      : null,
+    releaseStatus: item.status || item.release_status || "",
     desc: item.overview || "",
     rating: item.vote_average ? item.vote_average.toFixed(1) : null,
     year: (item.release_date || item.first_air_date || "").slice(0, 4) || null,
     date: item.release_date || item.first_air_date || "",
     genreIds: item.genre_ids || [],
     popularity: item.popularity || 0,
+    voteCount: Number(item.vote_count) || 0,
+    releaseInfo: pickReleaseInfo(item, mt),
+    titleLogo: pickTitleLogo(item),
+    certification: pickCertification(item, mt),
+    trailerKey: pickTrailer(item),
   };
 }
 
@@ -492,26 +718,30 @@ function genreNames(ids) {
 document.addEventListener("DOMContentLoaded", async () => {
   wireListeners();
   syncMyListCount();
+  setPageTitle();
   const route = parseHash(window.location.hash);
   if (route.mode === "page" && ["movies", "tv", "mylist"].includes(route.page)) {
-    currentPage = route.page;
-  } else if (route.mode === "browse") {
-    setTimeout(() => loadDetailFromUrl(route.type, route.id), 500);
-  } else if (route.mode === "watch") {
-    setTimeout(
-      () => loadPlayerFromUrl(route.type, route.id, route.season, route.episode),
-      500,
-    );
+    appState.page = route.page;
   }
 
   try {
-    await loadGenres();
-    await buildAllRows();
-    pickHero();
+    // Genres and rows are independent, so load them together and render once.
+    const [, rowResults] = await Promise.all([loadGenres(), fetchAllRows()]);
+    renderAllRows(rowResults);
+    await pickHero();
     buildContinueRow();
     buildTasteRow();
     setupInfiniteScroll();
-    if (currentPage !== "home") navTo(currentPage, false);
+
+    // Deep links run only after the home data is ready, so cards/detail have
+    // everything they need without a magic timeout race.
+    if (route.mode === "browse") {
+      await loadDetailFromUrl(route.type, route.id);
+    } else if (route.mode === "watch") {
+      await loadPlayerFromUrl(route.type, route.id, route.season, route.episode);
+    } else if (appState.page !== "home") {
+      navTo(appState.page, false, false);
+    }
     hideLoader();
   } catch (e) {
     console.error("Boot", e);
@@ -522,7 +752,7 @@ function setupInfiniteScroll() {
   const sentinel = document.getElementById("infinite-scroll-sentinel");
   const observer = new IntersectionObserver(
     (entries) => {
-      if (entries[0].isIntersecting && !isFetchingMore) {
+      if (entries[0].isIntersecting && !searchState.fetchingMore) {
         loadNextPage();
       }
     },
@@ -535,16 +765,16 @@ async function loadNextPage() {
   const sp = document.getElementById("search-page");
   if (!sp.classList.contains("active")) return;
 
-  isFetchingMore = true;
+  searchState.fetchingMore = true;
   const loader = document.getElementById("search-loading");
   loader.classList.add("active");
 
   try {
     let results = [];
-    if (filterCurrent) {
-      filterPage++;
-      const params = { with_genres: filterCurrent.id, page: filterPage };
-      if (filterCurrent.name === "Anime") params.with_original_language = "ja";
+    if (searchState.filter) {
+      searchState.filterPaging++;
+      const params = { with_genres: searchState.filter.id, page: searchState.filterPaging };
+      if (searchState.filter.name === "Anime") params.with_original_language = "ja";
       const [m, t] = await Promise.all([
         tmdb("/discover/movie", params),
         tmdb("/discover/tv", params),
@@ -553,21 +783,20 @@ async function loadNextPage() {
         ...(m.results || []).map((r) => norm(r, "movie")),
         ...(t.results || []).map((r) => norm(r, "tv")),
       ];
-    } else if (lastSearchQuery) {
-      searchPage++;
-      const [m, t] = await Promise.all([
-        tmdb("/search/movie", { query: lastSearchQuery, page: searchPage }),
-        tmdb("/search/tv", { query: lastSearchQuery, page: searchPage }),
-      ]);
-      results = [
-        ...(m.results || []).map((r) => norm(r, "movie")),
-        ...(t.results || []).map((r) => norm(r, "tv")),
-      ];
+    } else if (searchState.query) {
+      searchState.page++;
+      // Page 1 uses /search/multi, so later pages must too. Mixing per-type
+      // endpoints here would skip items from the first mixed page.
+      const data = await tmdb("/search/multi", {
+        query: searchState.query,
+        page: searchState.page,
+      });
+      results = (data.results || []).map((r) => norm(r)).filter(Boolean);
     }
 
     const items = results.filter((i) => i && i.poster);
-    const seen = new Set(resultItems.map((i) => `${i.type}_${i.id}`));
-    resultItems = resultItems.concat(
+    const seen = new Set(searchState.items.map((i) => `${i.type}_${i.id}`));
+    searchState.items = searchState.items.concat(
       items.filter((i) => !seen.has(`${i.type}_${i.id}`)),
     );
     renderResultGrid();
@@ -579,28 +808,41 @@ async function loadNextPage() {
   } catch (e) {
     console.error("Paging error", e);
   } finally {
-    isFetchingMore = false;
+    searchState.fetchingMore = false;
     loader.classList.remove("active");
   }
 }
 
+async function fetchItemFromUrl(type, id) {
+  const data = await tmdb(`/${type}/${id}`, DETAIL_EXTRA);
+  return norm(
+    {
+      id: data.id,
+      title: data.title || data.name || "",
+      type,
+      media_type: type,
+      poster_path: data.poster_path,
+      backdrop_path: data.backdrop_path,
+      overview: data.overview,
+      vote_average: data.vote_average,
+      release_date: data.release_date,
+      first_air_date: data.first_air_date,
+      genre_ids: (data.genres || []).map((g) => g.id),
+      status: data.status,
+      release_status: data.release_status,
+      vote_count: data.vote_count,
+      images: data.images,
+      release_dates: data.release_dates,
+      content_ratings: data.content_ratings,
+      videos: data.videos,
+    },
+    type,
+  );
+}
+
 async function loadDetailFromUrl(type, id) {
   try {
-    const itemData = await tmdb(`/${type}/${id}`);
-    const item = {
-      id: String(itemData.id),
-      title: itemData.title || itemData.name || "",
-      type: type,
-      media_type: type,
-      poster_path: itemData.poster_path,
-      backdrop_path: itemData.backdrop_path,
-      overview: itemData.overview,
-      vote_average: itemData.vote_average,
-      release_date: itemData.release_date,
-      first_air_date: itemData.first_air_date,
-      genre_ids: (itemData.genres || []).map((g) => g.id),
-    };
-    openDetail(norm(item, type), false);
+    openDetail(await fetchItemFromUrl(type, id), false);
   } catch (e) {
     console.error("Failed to load item from URL", e);
   }
@@ -608,22 +850,8 @@ async function loadDetailFromUrl(type, id) {
 
 async function loadPlayerFromUrl(type, id, season, episode) {
   try {
-    const itemData = await tmdb(`/${type}/${id}`);
-    const item = {
-      id: String(itemData.id),
-      title: itemData.title || itemData.name || "",
-      type: type,
-      media_type: type,
-      poster_path: itemData.poster_path,
-      backdrop_path: itemData.backdrop_path,
-      overview: itemData.overview,
-      vote_average: itemData.vote_average,
-      release_date: itemData.release_date,
-      first_air_date: itemData.first_air_date,
-      genre_ids: (itemData.genres || []).map((g) => g.id),
-    };
     playContent(
-      norm(item, type),
+      await fetchItemFromUrl(type, id),
       season ? parseInt(season, 10) : undefined,
       episode ? parseInt(episode, 10) : undefined,
       false,
@@ -633,14 +861,9 @@ async function loadPlayerFromUrl(type, id, season, episode) {
   }
 }
 
-let trendingData = null;
-
-async function buildAllRows() {
-  const main = document.getElementById("main-rows");
-  main.innerHTML = "";
-
-  const seenIds = new Set();
-
+// Fetch phase: safe to run concurrently with loadGenres() because nothing is
+// rendered here. Rendering happens only after both are ready.
+async function fetchAllRows() {
   const BATCH_SIZE = 10;
   const allResults = [];
   for (let i = 0; i < ROWS.length; i += BATCH_SIZE) {
@@ -652,7 +875,7 @@ async function buildAllRows() {
         ep += `&page=${page}`;
       }
       const data = await tmdb(ep);
-      if (cfg.id === "trending") trendingData = data;
+      if (cfg.id === "trending") appState.trending = data;
       return {
         cfg,
         items: (data.results || [])
@@ -660,21 +883,35 @@ async function buildAllRows() {
           .filter(Boolean),
       };
     });
-    const results = await Promise.allSettled(tasks);
-    allResults.push(...results);
+    allResults.push(...(await Promise.allSettled(tasks)));
   }
+  return allResults;
+}
+
+function renderAllRows(allResults) {
+  const main = document.getElementById("main-rows");
+  main.innerHTML = "";
+
+  // Tier 1: chart rows share one global set so the top of the page has no
+  // duplicates. Tier 2: /discover/ genre rows dedupe only within themselves,
+  // so a genre row can still surface a title already shown in a chart row.
+  // Movie and TV ids share a numeric space, so key by type AND id.
+  const chartSeenIds = new Set();
   allResults.forEach((r) => {
     if (r.status !== "fulfilled") return;
     const { cfg, items } = r.value;
+    const seenIds = cfg.endpoint.includes("/discover/")
+      ? new Set()
+      : chartSeenIds;
     const unique = items.filter((item) => {
-      if (seenIds.has(item.id)) return false;
-      seenIds.add(item.id);
+      const key = `${item.type}_${item.id}`;
+      if (seenIds.has(key)) return false;
+      seenIds.add(key);
       return true;
     });
     if (!unique.length) return;
     const row = makeRow(cfg, unique);
     main.appendChild(row);
-    // update
     setTimeout(() => {
       const track = row.querySelector(".slider-track");
       if (track) updateTrackEdges(track);
@@ -683,15 +920,20 @@ async function buildAllRows() {
 }
 
 function updateTrackEdges(track) {
-  const cards = Array.from(track.querySelectorAll(".card"));
+  const cards = Array.from(track.querySelectorAll(".card")).filter(
+    (card) => !card.classList.contains("tab-hidden"),
+  );
   const trackRect = track.getBoundingClientRect();
+
+  // Read all geometry first, then mutate classes in a second pass so the
+  // browser only recalculates layout once per row.
+  const rects = cards.map((card) => card.getBoundingClientRect());
 
   let first = null;
   let last = null;
-
-  cards.forEach((card) => {
+  cards.forEach((card, i) => {
     card.classList.remove("is-at-start", "is-at-end");
-    const rect = card.getBoundingClientRect();
+    const rect = rects[i];
     if (rect.right > trackRect.left + 20 && rect.left < trackRect.right - 20) {
       if (!first) first = card;
       last = card;
@@ -702,15 +944,40 @@ function updateTrackEdges(track) {
   if (last) last.classList.add("is-at-end");
 }
 
+function applyTabFilterToRow(row, page = appState.page) {
+  if (!row || row.dataset.type !== "all") return;
+  const expected = heroTypeForPage(page);
+  let visible = 0;
+  row.querySelectorAll(".card").forEach((card) => {
+    const show =
+      !expected ||
+      !card.dataset.mediaType ||
+      card.dataset.mediaType === expected;
+    card.classList.toggle("tab-hidden", !show);
+    if (show) visible++;
+  });
+  row.classList.toggle("hidden", Boolean(expected) && visible === 0);
+  const track = row.querySelector(".slider-track");
+  if (track) updateTrackEdges(track);
+}
+
 function makeRow(cfg, items) {
   const sec = document.createElement("section");
   sec.className = "content-row";
   sec.dataset.type = cfg.mediaType;
   sec.dataset.rowid = cfg.id;
+
+  // Only /discover/ rows have a real full-list page behind "Explore All".
+  const genreMatch = cfg.endpoint && cfg.endpoint.match(/with_genres=(\d+)/);
+  const seeAllGenre = genreMatch ? genreMatch[1] : null;
+  const seeAllName = cfg.id === "anime-tv" ? "Anime" : cfg.title;
+  const seeAllHtml = seeAllGenre
+    ? `<span class="see-all" role="button" tabindex="0" data-genre="${seeAllGenre}" data-genre-name="${escapeHtml(seeAllName)}" aria-label="Explore all ${escapeHtml(seeAllName)}">Explore All <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg></span>`
+    : "";
   sec.innerHTML = `
         <div class="row-head">
             <h2>${cfg.title}</h2>
-            <span class="see-all">Explore All <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg></span>
+            ${seeAllHtml}
         </div>
         <div class="slider-wrap">
             <button class="slide-arrow l" aria-label="Left">
@@ -730,10 +997,18 @@ function makeRow(cfg, items) {
   items.forEach((item, idx) =>
     track.appendChild(makeCard(item, cfg.badge, idx, cardOptions)),
   );
+  applyTabFilterToRow(sec);
   sec.querySelector(".slide-arrow.l").onclick = () =>
     track.scrollBy({ left: -track.clientWidth * 0.82, behavior: "smooth" });
   sec.querySelector(".slide-arrow.r").onclick = () =>
     track.scrollBy({ left: track.clientWidth * 0.82, behavior: "smooth" });
+
+  const seeAll = sec.querySelector(".see-all");
+  if (seeAll) {
+    seeAll.onclick = () =>
+      applyFilter(seeAll.dataset.genre, seeAll.dataset.genreName);
+    makeInteractive(seeAll);
+  }
 
   let scrollTimeout;
   track.addEventListener(
@@ -748,9 +1023,67 @@ function makeRow(cfg, items) {
   return sec;
 }
 
+const CARD_ICONS = {
+  plus:
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>',
+  check:
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>',
+  remove:
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>',
+};
+
+// One entry per card keeps the item out of hundreds of per-node listeners.
+// All card clicks/keys are handled by the two document listeners below.
+const cardItems = new WeakMap();
+
+function wireCardDelegation() {
+  document.addEventListener("click", (e) => {
+    const card = e.target.closest && e.target.closest(".card");
+    if (!card) return;
+    const data = cardItems.get(card);
+    if (!data) return;
+
+    const { item } = data;
+    const button = e.target.closest && e.target.closest("[data-do]");
+    if (button && card.contains(button)) {
+      const action = button.dataset.do;
+      if (action === "play") {
+        playContent(item);
+      } else if (action === "list") {
+        toggleMyList(item);
+        const nowInList = isInMyList(item.id, item.type);
+        button.innerHTML = nowInList ? CARD_ICONS.check : CARD_ICONS.plus;
+        button.title = nowInList ? "Remove from List" : "Add to My List";
+        button.setAttribute("aria-label", button.title);
+        button.classList.toggle("in-list", nowInList);
+        if (!nowInList && appState.page === "mylist") showMyList();
+      } else if (action === "remove-continue") {
+        removeFromContinueWatching(item);
+      } else if (action === "info") {
+        openDetail(item);
+      }
+      return;
+    }
+    openDetail(item);
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    const target = e.target;
+    if (target.closest && target.closest("[data-do]")) return;
+    const card = target.closest && target.closest(".card");
+    if (!card) return;
+    const data = cardItems.get(card);
+    if (!data) return;
+    e.preventDefault();
+    openDetail(data.item);
+  });
+}
+
 function makeCard(item, badgeType, idx, options = {}) {
   const card = document.createElement("div");
   card.className = "card";
+  card.dataset.mediaType = item.type;
   card.style.animationDelay = `${(idx % 20) * 0.05}s`;
   card.tabIndex = 0;
   card.setAttribute("role", "button");
@@ -765,8 +1098,15 @@ function makeCard(item, badgeType, idx, options = {}) {
       img.remove();
       card.classList.add("no-img");
       card.textContent = item.title;
+      restingTitle?.remove();
     };
     card.appendChild(img);
+
+    // Textless TMDB artwork otherwise looks like a strip of stock photos.
+    const restingTitle = document.createElement("div");
+    restingTitle.className = "card-resting-title";
+    restingTitle.textContent = item.title;
+    card.appendChild(restingTitle);
   } else {
     card.classList.add("no-img");
     card.textContent = item.title;
@@ -798,22 +1138,16 @@ function makeCard(item, badgeType, idx, options = {}) {
   const genres = genreNames(item.genreIds).slice(0, 3).join(" · ");
   const panel = document.createElement("div");
   panel.className = "card-panel";
-  const inList = isInMyList(item.id);
-  const plusIcon =
-    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>';
-  const checkIcon =
-    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>';
-  const removeIcon =
-    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
+  const inList = isInMyList(item.id, item.type);
   const removeContinueButton = options.canRemoveFromContinue
-    ? `<button class="card-circle card-remove-btn" data-do="remove-continue" title="Remove from Continue Watching" aria-label="Remove from Continue Watching">${removeIcon}</button>`
+    ? `<button class="card-circle card-remove-btn" data-do="remove-continue" title="Remove from Continue Watching" aria-label="Remove from Continue Watching">${CARD_ICONS.remove}</button>`
     : "";
   panel.innerHTML = `
         <div class="card-btns">
             <button class="card-circle play-c" data-do="play" title="Play" aria-label="Play">
                 <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M6 4l15 8-15 8z"/></svg>
             </button>
-            <button class="card-circle ${inList ? "in-list" : ""}" data-do="list" title="${inList ? "Remove from List" : "Add to My List"}" aria-label="${inList ? "Remove from List" : "Add to My List"}">${inList ? checkIcon : plusIcon}</button>
+            <button class="card-circle ${inList ? "in-list" : ""}" data-do="list" title="${inList ? "Remove from List" : "Add to My List"}" aria-label="${inList ? "Remove from List" : "Add to My List"}">${inList ? CARD_ICONS.check : CARD_ICONS.plus}</button>
             ${removeContinueButton}
             <button class="card-circle card-info-btn" data-do="info" title="More Info" aria-label="More Info">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="6 9 12 15 18 9"/></svg>
@@ -832,118 +1166,159 @@ function makeCard(item, badgeType, idx, options = {}) {
         <div class="card-name">${escapeHtml(item.title)}</div>
         ${genres ? `<div class="card-tags">${escapeHtml(genres)}</div>` : ""}`;
   card.appendChild(panel);
-
-  panel.querySelector('[data-do="play"]').onclick = (e) => {
-    e.stopPropagation();
-    playContent(item);
-  };
-  const listBtn = panel.querySelector('[data-do="list"]');
-  listBtn.onclick = (e) => {
-    e.stopPropagation();
-    toggleMyList(item);
-    const nowInList = isInMyList(item.id);
-    listBtn.innerHTML = nowInList ? checkIcon : plusIcon;
-    listBtn.title = nowInList ? "Remove from List" : "Add to My List";
-    listBtn.setAttribute(
-      "aria-label",
-      nowInList ? "Remove from List" : "Add to My List",
-    );
-    listBtn.classList.toggle("in-list", nowInList);
-    if (!nowInList && currentPage === "mylist") showMyList();
-  };
-  const removeContinueBtn = panel.querySelector('[data-do="remove-continue"]');
-  if (removeContinueBtn) {
-    removeContinueBtn.onclick = (e) => {
-      e.stopPropagation();
-      removeFromContinueWatching(item);
-    };
-  }
-  panel.querySelector('[data-do="info"]').onclick = (e) => {
-    e.stopPropagation();
-    openDetail(item);
-  };
-  card.onclick = () => openDetail(item);
-  card.onkeydown = (e) => {
-    if (e.key === "Enter" || e.key === " ") {
-      e.preventDefault();
-      openDetail(item);
-    }
-  };
+  cardItems.set(card, { item, options });
   return card;
 }
 
-function pickHero() {
-  const taste = getTasteProfile();
-  if (taste.hasTaste && taste.topGenres.length) {
-    fetchTasteCandidates()
-      .then((items) => {
-        const ok = items
-          .filter((item) => item.backdrop && item.desc && computeMatch(item))
-          .sort((a, b) => computeMatch(b) - computeMatch(a));
-        if (!ok.length) {
-          pickTrendingHero();
-          return;
-        }
-        const pool = ok.filter((item) => !isUnreleased(item));
-        const use = pool.length ? pool : ok;
-        heroItem = use[Math.floor(Math.random() * Math.min(use.length, 5))];
-        heroItem.fromTaste = true;
-        renderHero();
-      })
-      .catch(pickTrendingHero);
-    return;
-  }
-
-  pickTrendingHero();
+function heroTypeForPage(page) {
+  if (page === "movies") return "movie";
+  if (page === "tv") return "tv";
+  return null;
 }
 
-function pickTrendingHero() {
+function removeHeroFromRows() {
+  const hero = appState.hero;
+  if (!hero) return;
+  document.querySelectorAll(".card").forEach((card) => {
+    const data = cardItems.get(card);
+    if (!data) return;
+    if (
+      String(data.item.id) === String(hero.id) &&
+      data.item.type === hero.type
+    )
+      card.remove();
+  });
+}
+
+async function setHero(item, fromTaste, requestId) {
+  if (!item || requestId !== appState.heroRequest) return;
+  appState.hero = item;
+  appState.hero.fromTaste = fromTaste;
+  renderHero();
+  removeHeroFromRows();
+  await enrichHeroItem(item, requestId);
+}
+
+async function enrichHeroItem(item, requestId) {
+  if (!item || item.logoFetched) return;
+  item.logoFetched = true;
+  try {
+    const data = await tmdb(`/${item.type}/${item.id}`, DETAIL_EXTRA);
+    if (appState.hero !== item || requestId !== appState.heroRequest) return;
+    item.titleLogo = pickTitleLogo(data);
+    item.certification = pickCertification(data, item.type);
+    item.trailerKey = pickTrailer(data);
+    item.releaseInfo = pickReleaseInfo(data, item.type);
+    item.releaseStatus = data.status || item.releaseStatus;
+    item.voteCount = Number(data.vote_count) || item.voteCount || 0;
+    renderHero();
+  } catch (_) {}
+}
+
+async function pickHero(pageType = appState.page) {
+  const requestId = ++appState.heroRequest;
+  const heroType = heroTypeForPage(pageType);
+  const matchesType = (item) => !heroType || item.type === heroType;
+
+  const taste = getTasteProfile();
+  if (taste.hasTaste && taste.topGenres.length) {
+    try {
+      const items = await fetchTasteCandidates();
+      if (requestId !== appState.heroRequest) return;
+      const ok = items
+        .filter(
+          (item) =>
+            item.backdrop && item.desc && matchesType(item) && computeMatch(item),
+        )
+        .sort((a, b) => computeMatch(b) - computeMatch(a));
+      const pool = ok.filter((item) => !isUnreleased(item));
+      const use = pool.length ? pool : ok;
+      if (use.length) {
+        return setHero(
+          use[Math.floor(Math.random() * Math.min(use.length, 5))],
+          true,
+          requestId,
+        );
+      }
+    } catch (_) {}
+  }
+  return pickTrendingHero(heroType, requestId);
+}
+
+async function pickTrendingHero(heroType = null, requestId = appState.heroRequest) {
   const use = (data) => {
-    const ok = (data.results || [])
+    const all = (data.results || [])
       .map((r) => norm(r))
       .filter((i) => i && i.backdrop && i.desc);
-    if (!ok.length) return;
-    const pool = ok.filter((item) => !isUnreleased(item));
-    const list = pool.length ? pool : ok;
-    heroItem = list[Math.floor(Math.random() * Math.min(list.length, 6))];
-    heroItem.fromTaste = false;
-    renderHero();
+    const typed = all.filter((i) => !heroType || i.type === heroType);
+    const pool = typed.filter((item) => !isUnreleased(item));
+    const list = pool.length ? pool : typed.length ? typed : all;
+    if (!list.length) return;
+    return setHero(
+      list[Math.floor(Math.random() * Math.min(list.length, 6))],
+      false,
+      requestId,
+    );
   };
-  if (trendingData) {
-    use(trendingData);
-    return;
-  }
-  tmdb("/trending/all/week").then(use);
+  if (appState.trending) return use(appState.trending);
+  return tmdb("/trending/all/week").then(use).catch(() => {});
 }
 
 function renderHero() {
-  if (!heroItem) return;
+  if (!appState.hero) return;
+  const hero = appState.hero;
   document.getElementById("hero").style.backgroundImage =
-    `url(${heroItem.backdrop})`;
-  document.getElementById("hero-title").textContent = heroItem.title;
-  document.getElementById("hero-overview").textContent = heroItem.desc;
+    `url(${hero.backdropOriginal || hero.backdrop})`;
+
+  const titleEl = document.getElementById("hero-title");
+  const logoEl = document.getElementById("hero-logo");
+  titleEl.textContent = hero.title;
+  if (logoEl) {
+    if (hero.titleLogo) {
+      logoEl.src = hero.titleLogo;
+      logoEl.alt = hero.title;
+      logoEl.style.display = "block";
+      titleEl.style.display = "none";
+    } else {
+      logoEl.removeAttribute("src");
+      logoEl.style.display = "none";
+      titleEl.style.display = "";
+    }
+  }
+
+  document.getElementById("hero-overview").textContent = hero.desc;
   document.getElementById("hero-type-text").textContent =
-    heroItem.type === "tv" ? "S E R I E S" : "F I L M";
+    hero.type === "tv" ? "S E R I E S" : "F I L M";
+
+  // The right-hand pill is a maturity rating, not a duplicate of the year.
+  const heroAge = document.getElementById("hero-age");
+  if (heroAge) {
+    const ageText =
+      hero.certification || (hero.type === "tv" ? "TV" : "Film");
+    const ageLabel = heroAge.querySelector(".age-text");
+    if (ageLabel) ageLabel.textContent = ageText;
+    heroAge.setAttribute("aria-label", `Rated ${ageText}`);
+  }
 
   const meta = document.getElementById("hero-metadata");
   meta.innerHTML = "";
-  const heroMatch = computeMatch(heroItem);
+  const heroMatch = computeMatch(appState.hero);
   if (heroMatch) {
     const ms = document.createElement("span");
     ms.className = "match-score";
     ms.textContent = `${heroMatch}% Match`;
     meta.appendChild(ms);
   }
-  if (heroItem.rating) {
+  if (appState.hero.rating) {
     const rating = document.createElement("span");
     rating.className = "hero-rating";
-    rating.textContent = `★ ${heroItem.rating}/10`;
+    rating.textContent = `★ ${appState.hero.rating}/10`;
     meta.appendChild(rating);
   }
-  if (heroItem.year) {
+  if (appState.hero.year) {
     const y = document.createElement("span");
     y.className = "meta-year";
-    y.textContent = heroItem.year;
+    y.textContent = appState.hero.year;
     meta.appendChild(y);
   }
   const mb = document.createElement("span");
@@ -961,29 +1336,37 @@ function renderHero() {
     newBadge.style.display = "";
   };
 
-  if (heroItem.type === "movie" && heroItem.date && isRecent(heroItem.date, 14)) {
-    heroItem._newBadge = "Recently Added";
-    showNewBadge(heroItem._newBadge);
-  } else if (heroItem.type === "tv") {
-    if (heroItem._newBadge) showNewBadge(heroItem._newBadge);
-    if (!heroItem._tvBadgeChecked) {
-      heroItem._tvBadgeChecked = true;
-      const thisHero = heroItem;
-      tmdb(`/tv/${heroItem.id}`)
+  if (appState.hero.type === "movie" && appState.hero.date && isRecent(appState.hero.date, 14)) {
+    appState.hero._newBadge = "Recently Added";
+    showNewBadge(appState.hero._newBadge);
+  } else if (appState.hero.type === "tv") {
+    if (appState.hero._newBadge) showNewBadge(appState.hero._newBadge);
+    if (!appState.hero._tvBadgeChecked) {
+      appState.hero._tvBadgeChecked = true;
+      const thisHero = appState.hero;
+      tmdb(`/tv/${appState.hero.id}`, DETAIL_EXTRA)
         .then((det) => {
-          if (heroItem !== thisHero) return;
+          if (appState.hero !== thisHero) return;
+          if (!thisHero.titleLogo) thisHero.titleLogo = pickTitleLogo(det);
+          if (!thisHero.certification)
+            thisHero.certification = pickCertification(det, "tv");
+          if (!thisHero.trailerKey) thisHero.trailerKey = pickTrailer(det);
+          if (det.status) thisHero.releaseStatus = det.status;
+          if (!thisHero.voteCount)
+            thisHero.voteCount = Number(det.vote_count) || 0;
+          renderHero();
           const latestSeason = (det.seasons || [])
             .filter((s) => s.season_number > 0 && s.air_date)
             .sort((a, b) => b.air_date.localeCompare(a.air_date))[0];
           if (latestSeason && isRecent(latestSeason.air_date, 14)) {
-            heroItem._newBadge = "New Season";
-            showNewBadge(heroItem._newBadge);
+            appState.hero._newBadge = "New Season";
+            showNewBadge(appState.hero._newBadge);
             return;
           }
           const lastEp = det.last_episode_to_air;
           if (lastEp && lastEp.air_date && isRecent(lastEp.air_date, 14)) {
-            heroItem._newBadge = "New Episode";
-            showNewBadge(heroItem._newBadge);
+            appState.hero._newBadge = "New Episode";
+            showNewBadge(appState.hero._newBadge);
           }
         })
         .catch(() => {});
@@ -992,7 +1375,7 @@ function renderHero() {
 
   const pickLabel = document.getElementById("hero-pick-label");
   if (pickLabel) {
-    if (heroItem.fromTaste && heroMatch) {
+    if (appState.hero.fromTaste && heroMatch) {
       pickLabel.textContent = "We think you’ll love this!";
       pickLabel.classList.remove("hidden");
     } else {
@@ -1001,18 +1384,52 @@ function renderHero() {
     }
   }
 
-  document.getElementById("hero-play-btn").onclick = () =>
-    playContent(heroItem);
-  document.getElementById("hero-info-btn").onclick = () => openDetail(heroItem);
+  const playBtn = document.getElementById("hero-play-btn");
+  if (playBtn) {
+    const needsTrailer = heroNeedsTrailer(hero);
+    const useTrailer = needsTrailer && hero.trailerKey;
+    const label = playBtn.querySelector("span");
+    if (label) label.textContent = useTrailer ? "Play Trailer" : "Play";
+    playBtn.style.display = needsTrailer && !hero.trailerKey ? "none" : "";
+    playBtn.onclick = useTrailer
+      ? () => openTrailer(hero.trailerKey)
+      : () => playContent(hero);
+  }
+  document.getElementById("hero-info-btn").onclick = () => openDetail(hero);
+}
+
+function syncDetailTitle(item) {
+  const titleEl = document.getElementById("detail-title");
+  const logoEl = document.getElementById("detail-logo");
+  if (!titleEl) return;
+  titleEl.textContent = item.title;
+  if (!logoEl) return;
+  if (item.titleLogo) {
+    logoEl.src = item.titleLogo;
+    logoEl.alt = item.title;
+    logoEl.style.display = "block";
+    titleEl.style.display = "none";
+  } else {
+    logoEl.removeAttribute("src");
+    logoEl.style.display = "none";
+    titleEl.style.display = "";
+  }
 }
 
 function setupDetailPlayBtn(item, details) {
   const pb = document.getElementById("detail-play-btn");
   if (!pb) return;
   const pr = getProgress(item.id, item.type);
-  if (isUnreleased(item)) {
-    pb.querySelector("span").textContent = "Unreleased";
-    pb.onclick = () => warnUnreleased(item);
+  const availability = playbackStatus(item);
+  if (NOT_PLAYABLE.includes(availability)) {
+    const span = pb.querySelector("span");
+    if (item.trailerKey) {
+      span.textContent = "Play Trailer";
+      pb.onclick = () => openTrailer(item.trailerKey);
+    } else {
+      span.textContent = availability === "unreleased" ? "Unreleased" : "Not Available";
+      pb.onclick = () => showToast(unavailableMessage(item));
+    }
   } else if (item.type === "tv" && pr && pr.season && pr.episode) {
     const finished = (pr.progress || 0) >= 95;
     const seasons = (details && details.seasons ? details.seasons : [])
@@ -1056,7 +1473,8 @@ function syncDetailUnreleased(item, status) {
   const meta = document.getElementById("detail-meta");
   const note = document.getElementById("detail-note");
   if (status) item.releaseStatus = status;
-  const flagged = isUnreleased(item);
+  const availability = playbackStatus(item);
+  const flagged = NOT_PLAYABLE.includes(availability);
 
   if (!flagged) {
     const oldBadge = document.getElementById("detail-unreleased-badge");
@@ -1068,24 +1486,31 @@ function syncDetailUnreleased(item, status) {
     return;
   }
 
+  const badgeLabels = {
+    unreleased: "Unreleased",
+    premiere: "Premiere Only",
+    theatrical: "In Theaters",
+  };
   if (meta && !document.getElementById("detail-unreleased-badge")) {
     const ub = document.createElement("span");
     ub.className = "badge badge-unreleased";
     ub.id = "detail-unreleased-badge";
-    ub.textContent = "Unreleased";
+    ub.textContent = badgeLabels[availability];
     meta.appendChild(ub);
+  } else if (meta) {
+    const badge = document.getElementById("detail-unreleased-badge");
+    if (badge) badge.textContent = badgeLabels[availability];
   }
   if (note) {
-    note.textContent = releaseLabel(item)
-      ? `Releases ${releaseLabel(item)} playback likely won't work until then.`
-      : `${status || "Not released"} playback likely won't work yet.`;
+    note.textContent = unavailableMessage(item);
     note.classList.add("active");
   }
 }
 
 async function openDetail(item, updateUrl = true) {
   if (!item) return;
-  detailCurrent = item;
+  appState.detailItem = item;
+  setDocumentTitle(item.year ? `${item.title} (${item.year})` : item.title);
 
   if (updateUrl) {
     history.pushState(
@@ -1100,7 +1525,7 @@ async function openDetail(item, updateUrl = true) {
   document.getElementById("detail-hero").style.backgroundImage = item.backdrop
     ? `url(${item.backdrop})`
     : "none";
-  document.getElementById("detail-title").textContent = item.title;
+  syncDetailTitle(item);
   document.getElementById("detail-overview").textContent = item.desc;
 
   const meta = document.getElementById("detail-meta");
@@ -1162,11 +1587,17 @@ async function openDetail(item, updateUrl = true) {
 
   try {
     const [det, cred, sim, videos] = await Promise.all([
-      tmdb(`/${item.type}/${item.id}`),
+      tmdb(`/${item.type}/${item.id}`, DETAIL_EXTRA),
       tmdb(`/${item.type}/${item.id}/credits`),
       tmdb(`/${item.type}/${item.id}/similar`),
       tmdb(`/${item.type}/${item.id}/videos`).catch(() => ({ results: [] })),
     ]);
+    if (appState.detailItem !== item) return;
+
+    item.titleLogo = pickTitleLogo(det);
+    item.certification = pickCertification(det, item.type);
+    item.releaseInfo = pickReleaseInfo(det, item.type);
+    syncDetailTitle(item);
 
     if (det.overview) {
       item.desc = det.overview;
@@ -1212,16 +1643,14 @@ async function openDetail(item, updateUrl = true) {
       );
     abt.innerHTML = rows.join("");
 
-    const vids = (videos.results || []).filter((v) => v.site === "YouTube");
-    const trailer =
-      vids.find((v) => v.type === "Trailer" && v.official) ||
-      vids.find((v) => v.type === "Trailer") ||
-      vids.find((v) => v.type === "Teaser");
-    if (trailer && trailerBtn) {
+    const trailerKey = pickTrailer(videos);
+    item.trailerKey = trailerKey || item.trailerKey || null;
+    item.voteCount = Number(det.vote_count) || item.voteCount || 0;
+    if (trailerKey && trailerBtn) {
       trailerBtn.style.display = "";
       trailerBtn.onclick = (e) => {
         e.stopPropagation();
-        openTrailer(trailer.key);
+        openTrailer(trailerKey);
       };
     }
 
@@ -1245,6 +1674,7 @@ async function openDetail(item, updateUrl = true) {
         if (sp && sp.season) pick.value = sp.season;
         pick.onchange = () => fetchEps(item.id, +pick.value);
         await fetchEps(item.id, +pick.value);
+        if (appState.detailItem !== item) return;
         document.getElementById("episodes-section").classList.add("active");
       }
     }
@@ -1296,35 +1726,36 @@ async function openDetail(item, updateUrl = true) {
 function closeDetail(updateUrl = true) {
   document.getElementById("detail-overlay").classList.remove("active");
   document.body.style.overflow = "";
-  detailCurrent = null;
+  appState.detailItem = null;
+  setPageTitle();
 
   if (updateUrl) {
-    if (currentPage === "home") {
+    if (appState.page === "home") {
       history.pushState(
         null,
         "",
         window.location.pathname + window.location.search,
       );
     } else {
-      history.pushState(null, "", "#" + currentPage);
+      history.pushState(null, "", "#" + appState.page);
     }
   }
 }
 
 function syncListBtn(item) {
   const btn = document.getElementById("detail-list-btn");
-  const yes = isInMyList(item.id);
+  const yes = isInMyList(item.id, item.type);
   btn.classList.toggle("in-list", yes);
   btn.title = yes ? "Remove from List" : "Add to My List";
   btn.onclick = () => {
     toggleMyList(item);
     syncListBtn(item);
-    if (currentPage === "mylist") showMyList();
+    if (appState.page === "mylist") showMyList();
   };
 }
 
 function getLikes() {
-  return JSON.parse(localStorage.getItem("vk_likes") || "[]");
+  return JSON.parse(safeStorageGet("vk_likes") || "[]");
 }
 
 function getRating(id, type) {
@@ -1351,7 +1782,7 @@ function setItemRating(item, ratingChoice) {
     genreIds: item.genreIds || [],
     ratingChoice,
   });
-  localStorage.setItem("vk_likes", JSON.stringify(likes.slice(0, 100)));
+  safeStorageSet("vk_likes", JSON.stringify(likes.slice(0, 100)));
   invalidateTasteProfile();
   buildTasteRow();
   showToast(
@@ -1367,23 +1798,21 @@ function clearItemRating(item) {
   const likes = getLikes().filter(
     (i) => !(String(i.id) === String(item.id) && i.type === item.type),
   );
-  localStorage.setItem("vk_likes", JSON.stringify(likes));
+  safeStorageSet("vk_likes", JSON.stringify(likes));
   invalidateTasteProfile();
   buildTasteRow();
   showToast("Rating removed");
 }
 
-let tasteProfileCache = null;
-let tasteCandidatesCache = null;
 function invalidateTasteProfile() {
-  tasteProfileCache = null;
-  tasteCandidatesCache = null;
+  tasteState.profileCache = null;
+  tasteState.candidatesCache = null;
 }
 
 async function fetchTasteCandidates() {
   const taste = getTasteProfile();
   if (!taste.hasTaste || !taste.topGenres.length) return [];
-  if (tasteCandidatesCache) return tasteCandidatesCache;
+  if (tasteState.candidatesCache) return tasteState.candidatesCache;
 
   const types = taste.topTypes.length ? taste.topTypes : ["movie", "tv"];
   const batches = await Promise.all(
@@ -1401,21 +1830,21 @@ async function fetchTasteCandidates() {
   );
 
   const seen = new Set();
-  tasteCandidatesCache = batches.flat().filter((item) => {
+  tasteState.candidatesCache = batches.flat().filter((item) => {
     const key = `${item.type}:${item.id}`;
     if (taste.seenIds.has(key) || seen.has(key) || !item.poster) return false;
     seen.add(key);
     return true;
   });
-  return tasteCandidatesCache;
+  return tasteState.candidatesCache;
 }
 
 function getTasteProfile() {
-  if (tasteProfileCache) return tasteProfileCache;
+  if (tasteState.profileCache) return tasteState.profileCache;
   const likes = getLikes();
   let hist = [];
   try {
-    hist = JSON.parse(localStorage.getItem("vk_hist") || "[]");
+    hist = JSON.parse(safeStorageGet("vk_hist") || "[]");
   } catch (_) {
     hist = [];
   }
@@ -1449,7 +1878,7 @@ function getTasteProfile() {
     .filter(([, score]) => score > 0)
     .sort((a, b) => b[1] - a[1]);
 
-  tasteProfileCache = {
+  tasteState.profileCache = {
     genreScores,
     typeScores,
     seenIds,
@@ -1457,7 +1886,7 @@ function getTasteProfile() {
     topTypes: positiveTypes.map(([type]) => type),
     hasTaste: positiveGenres.length > 0 || positiveTypes.length > 0,
   };
-  return tasteProfileCache;
+  return tasteState.profileCache;
 }
 
 function computeMatch(item) {
@@ -1526,12 +1955,19 @@ function syncRatingBtn(item) {
   });
 }
 
+function playCurrentDetailEpisode(season, episode) {
+  if (!appState.detailItem) return;
+  playContent(appState.detailItem, season, episode);
+}
+
 async function fetchEps(tvId, sNum) {
+  const requestedDetail = appState.detailItem;
   const list = document.getElementById("episodes-list");
   list.innerHTML =
     '<div class="loading-spinner-wrap active"><div class="spinner"></div></div>';
   try {
     const d = await tmdb(`/tv/${tvId}/season/${sNum}`);
+    if (appState.detailItem !== requestedDetail) return;
     const eps = d.episodes || [];
     if (!eps.length) {
       list.innerHTML =
@@ -1555,7 +1991,7 @@ async function fetchEps(tvId, sNum) {
         const isDone = pct >= 95;
         const isCurrent = !isDone && pct > 0;
         return `
-                <div class="ep-card${isDone ? " watched" : ""}${isCurrent ? " current" : ""}" tabindex="0" role="button" aria-label="Play episode ${ep.episode_number}: ${escapeHtml(ep.name) || "Episode " + ep.episode_number}" onkeydown="if(event.key==='Enter'||event.key===' ') { event.preventDefault(); this.click(); }" onclick="playContent(detailCurrent,${sNum},${ep.episode_number})">
+                <div class="ep-card${isDone ? " watched" : ""}${isCurrent ? " current" : ""}" tabindex="0" role="button" aria-label="Play episode ${ep.episode_number}: ${escapeHtml(ep.name) || "Episode " + ep.episode_number}" onkeydown="if(event.key==='Enter'||event.key===' ') { event.preventDefault(); this.click(); }" onclick="playCurrentDetailEpisode(${sNum},${ep.episode_number})">
                     <div class="ep-index">${ep.episode_number}</div>
                     <div class="ep-thumb" style="background-image:url(${escapeHtml(still)})">
                         <div class="ep-play-overlay"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg></div>
@@ -1577,6 +2013,7 @@ async function fetchEps(tvId, sNum) {
       })
       .join("");
   } catch (e) {
+    if (appState.detailItem !== requestedDetail) return;
     list.innerHTML =
       '<div class="empty-state"><svg width="60" height="60" viewBox="0 0 24 24" fill="none" stroke="#ff4444" stroke-width="1"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg><h3 style="color:#ff4444">Failed to load</h3><p>Please try again later.</p><button class="btn-hero btn-gray" style="margin-top: 20px;" onclick="closeDetail()">Go Back</button></div>';
   }
@@ -1597,7 +2034,7 @@ function getResumePosition(id, type, season, episode) {
 
 function playContent(item, season, episode, updateUrl = true) {
   if (!item) return;
-  if (isUnreleased(item)) {
+  if (NOT_PLAYABLE.includes(playbackStatus(item))) {
     warnUnreleased(item);
     return;
   }
@@ -1618,7 +2055,7 @@ function playContent(item, season, episode, updateUrl = true) {
 
   const resumeAt = getResumePosition(item.id, item.type, s, e);
   const provider =
-    PROVIDERS[playerSource] || PROVIDERS.vidlink || PROVIDERS.vidy;
+    PROVIDERS[playerState.source] || PROVIDERS.vidlink || PROVIDERS.vidy;
   const url = provider.buildUrl({
     type: item.type,
     id: item.id,
@@ -1628,10 +2065,13 @@ function playContent(item, season, episode, updateUrl = true) {
     color: "e50914",
   });
 
-  nowPlaying = { id: item.id, type: item.type, season: s, episode: e };
-  isPlayerOpen = true;
+  playerState.current = { id: item.id, type: item.type, season: s, episode: e };
+  playerState.isOpen = true;
 
   closeDetail(false);
+  const episodeLabel =
+    item.type === "tv" && s && e ? ` S${s}E${e}` : "";
+  setDocumentTitle(`Watching ${item.title}${episodeLabel}`);
 
   if (updateUrl) {
     let watchHash;
@@ -1647,7 +2087,7 @@ function playContent(item, season, episode, updateUrl = true) {
     );
   }
 
-  ignoreProgress = false;
+  playerState.ignoreMessages = false;
 
   setTimeout(() => {
     const frame = document.getElementById("player-frame");
@@ -1668,9 +2108,9 @@ function playContent(item, season, episode, updateUrl = true) {
 }
 
 function destroyPlayerFrame() {
-  isPlayerOpen = false;
-  ignoreProgress = true;
-  nowPlaying = null;
+  playerState.isOpen = false;
+  playerState.ignoreMessages = true;
+  playerState.current = null;
   const wrap = document.getElementById("player-frame");
   const iframe = wrap.querySelector("iframe");
   if (iframe) {
@@ -1681,23 +2121,24 @@ function destroyPlayerFrame() {
 }
 
 function closePlayer(updateUrl = true) {
-  isPlayerOpen = false;
-  if (playerTipTimer) clearTimeout(playerTipTimer);
-  ignoreProgress = true;
+  playerState.isOpen = false;
+  if (playerState.tipTimer) clearTimeout(playerState.tipTimer);
+  playerState.ignoreMessages = true;
   destroyPlayerFrame();
   document.getElementById("player-overlay").classList.remove("active");
   document.body.style.overflow = "";
   buildContinueRow();
+  setPageTitle();
 
   if (updateUrl) {
-    if (currentPage === "home") {
+    if (appState.page === "home") {
       history.pushState(
         null,
         "",
         window.location.pathname + window.location.search,
       );
     } else {
-      history.pushState(null, "", "#" + currentPage);
+      history.pushState(null, "", "#" + appState.page);
     }
   }
 }
@@ -1708,9 +2149,9 @@ async function applyFilter(genreId, genreName) {
   const he = document.getElementById("hero");
   const ml = document.getElementById("mylist-page");
 
-  filterCurrent = { id: genreId, name: genreName };
-  filterPage = 1;
-  lastSearchQuery = "";
+  searchState.filter = { id: genreId, name: genreName };
+  searchState.filterPaging = 1;
+  searchState.query = "";
   document.getElementById("infinite-scroll-sentinel").style.display = "block";
   navTo("filter", false);
 
@@ -1718,6 +2159,7 @@ async function applyFilter(genreId, genreName) {
   mr.style.display = "none";
   ml.classList.remove("active");
   sp.classList.add("active");
+  setPageTitle();
 
   document.getElementById("search-heading").innerHTML =
     `Movies & Shows: <span>${escapeHtml(genreName)}</span>`;
@@ -1739,12 +2181,12 @@ async function applyFilter(genreId, genreName) {
     ].filter((i) => i && i.poster);
 
     if (!items.length) {
-      resultItems = [];
+      searchState.items = [];
       grid.innerHTML =
         '<div class="empty-state" style="grid-column: 1 / -1;"><svg width="60" height="60" viewBox="0 0 24 24" fill="none" stroke="#555" stroke-width="1"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3" /></svg><h3>No matches found</h3><p>Try selecting a different genre.</p><button class="btn-hero btn-white" style="margin-top: 20px;" onclick="navTo(\'home\')">Browse Home</button></div>';
       return;
     }
-    resultItems = items;
+    searchState.items = items;
     renderResultGrid();
   } catch (e) {
     grid.innerHTML =
@@ -1755,13 +2197,13 @@ async function applyFilter(genreId, genreName) {
 function renderResultGrid() {
   const grid = document.getElementById("search-grid");
   if (!grid) return;
-  let items = [...resultItems];
-  if (resultType !== "all") items = items.filter((i) => i.type === resultType);
-  if (resultSort === "newest")
+  let items = [...searchState.items];
+  if (searchState.type !== "all") items = items.filter((i) => i.type === searchState.type);
+  if (searchState.sort === "newest")
     items.sort((a, b) =>
       String(b.date || "").localeCompare(String(a.date || "")),
     );
-  else if (resultSort === "popular")
+  else if (searchState.sort === "popular")
     items.sort((a, b) => (b.popularity || 0) - (a.popularity || 0));
   else
     items.sort(
@@ -1771,9 +2213,9 @@ function renderResultGrid() {
   grid.innerHTML = "";
   if (!items.length) {
     const label =
-      resultType === "tv"
+      searchState.type === "tv"
         ? "shows"
-        : resultType === "movie"
+        : searchState.type === "movie"
           ? "movies"
           : "titles";
     grid.innerHTML = `<div class="empty-state" style="grid-column: 1 / -1;"><h3>No ${label} here</h3><p>Try a different filter or sort.</p></div>`;
@@ -1793,17 +2235,19 @@ async function doSearch(q) {
     ml.classList.remove("active");
     mr.style.display = "";
     he.style.display = "";
-    lastSearchQuery = "";
+    resetSearchState();
+    setPageTitle();
     return;
   }
-  lastSearchQuery = q;
-  searchPage = 1;
-  filterCurrent = null;
+  searchState.query = q;
+  searchState.page = 1;
+  searchState.filter = null;
   document.getElementById("infinite-scroll-sentinel").style.display = "block";
   he.style.display = "none";
   mr.style.display = "none";
   ml.classList.remove("active");
   sp.classList.add("active");
+  setPageTitle();
 
   document.getElementById("search-heading").innerHTML =
     `Search results for "<span>${escapeHtml(q)}</span>"`;
@@ -1817,12 +2261,12 @@ async function doSearch(q) {
       .map((r) => norm(r))
       .filter((i) => i && i.poster);
     if (!items.length) {
-      resultItems = [];
+      searchState.items = [];
       grid.innerHTML =
         '<div class="empty-state" style="grid-column: 1 / -1;"><svg width="60" height="60" viewBox="0 0 24 24" fill="none" stroke="#555" stroke-width="1"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg><h3>No results found</h3><p>Try adjusting your search query.</p><button class="btn-hero btn-white" style="margin-top: 20px;" onclick="document.getElementById(\'search-clear\').click()">Clear Search</button></div>';
       return;
     }
-    resultItems = items;
+    searchState.items = items;
     renderResultGrid();
   } catch (e) {
     grid.innerHTML =
@@ -1895,7 +2339,7 @@ function hideSuggestions() {
 
 function getRecentSearches() {
   try {
-    const arr = JSON.parse(localStorage.getItem("vk_recent_searches") || "[]");
+    const arr = JSON.parse(safeStorageGet("vk_recent_searches") || "[]");
     return Array.isArray(arr)
       ? arr.filter((s) => typeof s === "string" && s.trim()).slice(0, 8)
       : [];
@@ -1912,13 +2356,13 @@ function addRecentSearch(q) {
   );
   list.unshift(term);
   try {
-    localStorage.setItem("vk_recent_searches", JSON.stringify(list.slice(0, 8)));
+    safeStorageSet("vk_recent_searches", JSON.stringify(list.slice(0, 8)));
   } catch (_) {}
 }
 
 function clearRecentSearches() {
   try {
-    localStorage.removeItem("vk_recent_searches");
+    safeStorageRemove("vk_recent_searches");
   } catch (_) {}
 }
 
@@ -1975,15 +2419,29 @@ function moveSuggestion(dir) {
 }
 
 function getMyList() {
-  return JSON.parse(localStorage.getItem("vk_mylist") || "[]");
+  if (appState.myListCache) return appState.myListCache;
+  let list = [];
+  try {
+    const parsed = JSON.parse(safeStorageGet("vk_mylist") || "[]");
+    if (Array.isArray(parsed)) list = parsed;
+  } catch (_) {}
+  appState.myListCache = list;
+  return list;
 }
-function isInMyList(id) {
-  return getMyList().some((i) => i.id === id);
+
+function isInMyList(id, type) {
+  return getMyList().some(
+    (i) => String(i.id) === String(id) && i.type === type,
+  );
 }
+
 function toggleMyList(item) {
-  let ls = getMyList();
-  if (ls.some((i) => i.id === item.id)) {
-    ls = ls.filter((i) => i.id !== item.id);
+  const ls = [...getMyList()];
+  const idx = ls.findIndex(
+    (i) => String(i.id) === String(item.id) && i.type === item.type,
+  );
+  if (idx >= 0) {
+    ls.splice(idx, 1);
     showToast("Removed from My List");
   } else {
     ls.unshift({
@@ -2001,7 +2459,9 @@ function toggleMyList(item) {
     });
     showToast("Added to My List");
   }
-  localStorage.setItem("vk_mylist", JSON.stringify(ls.slice(0, 100)));
+  const stored = ls.slice(0, 100);
+  safeStorageSet("vk_mylist", JSON.stringify(stored));
+  appState.myListCache = stored;
   syncMyListCount();
 }
 
@@ -2013,7 +2473,6 @@ function syncMyListCount() {
     el.classList.toggle("hidden", count === 0);
   });
 }
-let mylistSort = "recent";
 function showMyList() {
   const ls = getMyList(),
     g = document.getElementById("mylist-grid"),
@@ -2025,11 +2484,11 @@ function showMyList() {
   }
   em.classList.add("hidden");
   const sorted = [...ls];
-  if (mylistSort === "az")
+  if (uiState.listSort === "az")
     sorted.sort((a, b) =>
       String(a.title || "").localeCompare(String(b.title || "")),
     );
-  else if (mylistSort === "rating")
+  else if (uiState.listSort === "rating")
     sorted.sort(
       (a, b) => (parseFloat(b.rating) || 0) - (parseFloat(a.rating) || 0),
     );
@@ -2037,8 +2496,10 @@ function showMyList() {
 }
 
 function saveHistory(item) {
-  let h = JSON.parse(localStorage.getItem("vk_hist") || "[]");
-  h = h.filter((x) => x.id !== item.id);
+  let h = JSON.parse(safeStorageGet("vk_hist") || "[]");
+  h = h.filter(
+    (x) => !(String(x.id) === String(item.id) && x.type === item.type),
+  );
   h.unshift({
     id: item.id,
     title: item.title,
@@ -2051,26 +2512,26 @@ function saveHistory(item) {
     date: item.date || "",
     genreIds: item.genreIds || [],
   });
-  localStorage.setItem("vk_hist", JSON.stringify(h.slice(0, 30)));
+  safeStorageSet("vk_hist", JSON.stringify(h.slice(0, 30)));
   invalidateTasteProfile();
 }
 
 function removeProgressForItem(item) {
   const showKey = `vk_p_${item.type}_${item.id}`;
-  localStorage.removeItem(showKey);
+  safeStorageRemove(showKey);
   if (item.type !== "tv") return;
 
   const episodePrefix = `vk_p_tv_${item.id}_s`;
-  Object.keys(localStorage)
+  safeStorageKeys()
     .filter((key) => key.startsWith(episodePrefix))
-    .forEach((key) => localStorage.removeItem(key));
+    .forEach((key) => safeStorageRemove(key));
 }
 
 function removeFromContinueWatching(item) {
-  const h = JSON.parse(localStorage.getItem("vk_hist") || "[]").filter(
+  const h = JSON.parse(safeStorageGet("vk_hist") || "[]").filter(
     (x) => !(String(x.id) === String(item.id) && x.type === item.type),
   );
-  localStorage.setItem("vk_hist", JSON.stringify(h));
+  safeStorageSet("vk_hist", JSON.stringify(h));
   removeProgressForItem(item);
   invalidateTasteProfile();
   buildContinueRow();
@@ -2081,7 +2542,7 @@ function removeFromContinueWatching(item) {
 function buildContinueRow() {
   const old = document.querySelector('[data-rowid="continue"]');
   if (old) old.remove();
-  const h = JSON.parse(localStorage.getItem("vk_hist") || "[]").filter((x) => {
+  const h = JSON.parse(safeStorageGet("vk_hist") || "[]").filter((x) => {
     const p = getProgress(x.id, x.type);
     return p && ((p.currentTime || 0) > 0 || (p.progress || 0) > 0);
   });
@@ -2105,9 +2566,16 @@ async function buildTasteRow() {
 
   try {
     const candidates = await fetchTasteCandidates();
+    const hero = appState.hero;
     const items = candidates
       .map((item) => ({ item, match: computeMatch(item) ?? 0 }))
       .filter((entry) => entry.match > 0)
+      .filter(
+        (entry) =>
+          !hero ||
+          String(entry.item.id) !== String(hero.id) ||
+          entry.item.type !== hero.type,
+      )
       .sort((a, b) => b.match - a.match)
       .slice(0, 24)
       .map((entry) => entry.item);
@@ -2179,10 +2647,10 @@ function saveProgress(data) {
   };
 
   const showKey = `vk_p_${mediaType}_${id}`;
-  localStorage.setItem(showKey, JSON.stringify(payload));
+  safeStorageSet(showKey, JSON.stringify(payload));
   if (mediaType === "tv" && payload.season && payload.episode) {
     const epKey = `vk_p_tv_${id}_s${payload.season}_e${payload.episode}`;
-    localStorage.setItem(epKey, JSON.stringify(payload));
+    safeStorageSet(epKey, JSON.stringify(payload));
   }
 }
 
@@ -2191,12 +2659,12 @@ function getProgress(id, type, season, episode) {
     type === "tv" && season && episode
       ? `vk_p_tv_${id}_s${season}_e${episode}`
       : `vk_p_${type}_${id}`;
-  const r = localStorage.getItem(key);
+  const r = safeStorageGet(key);
   return r ? JSON.parse(r) : null;
 }
 
-function navTo(page, updateUrl = true) {
-  currentPage = page;
+function navTo(page, updateUrl = true, refreshHero = true) {
+  appState.page = page;
   if (updateUrl) {
     if (page === "home") {
       history.pushState(
@@ -2218,7 +2686,7 @@ function navTo(page, updateUrl = true) {
     .querySelectorAll(".bottom-nav-item")
     .forEach((el) => el.classList.toggle("active", el.dataset.page === page));
 
-  if (page === "home") filterCurrent = null;
+  if (page === "home") resetSearchState();
 
   document.getElementById("mobile-dropdown").classList.remove("open");
 
@@ -2228,6 +2696,7 @@ function navTo(page, updateUrl = true) {
     ml = document.getElementById("mylist-page");
   document.getElementById("search-input").value = "";
   sp.classList.remove("active");
+  setPageTitle();
 
   if (page === "mylist") {
     he.style.display = "none";
@@ -2239,21 +2708,27 @@ function navTo(page, updateUrl = true) {
   ml.classList.remove("active");
   he.style.display = "";
   mr.style.display = "";
-  document.querySelectorAll(".content-row").forEach((r) => {
-    const t = r.dataset.type;
-    r.classList.toggle(
+  const expectedType = heroTypeForPage(page);
+  document.querySelectorAll(".content-row").forEach((row) => {
+    const t = row.dataset.type;
+    if (t === "all") {
+      applyTabFilterToRow(row, page);
+      return;
+    }
+    row.classList.toggle(
       "hidden",
-      page !== "home" &&
-        t !== "all" &&
-        t !== (page === "movies" ? "movie" : "tv"),
+      Boolean(expectedType) && t !== expectedType,
     );
   });
+  if (refreshHero && ["home", "movies", "tv"].includes(page)) pickHero(page);
   window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
 function makeInteractive(el) {
   if (!el) return;
   el.addEventListener("keydown", (e) => {
+    // Nested buttons (e.g. account settings) must handle their own keys.
+    if (e.target !== el) return;
     if (e.key === "Enter" || e.key === " ") {
       e.preventDefault();
       el.click();
@@ -2262,6 +2737,8 @@ function makeInteractive(el) {
 }
 
 function wireListeners() {
+  wireCardDelegation();
+
   function setVh() {
     const vh =
       (window.visualViewport
@@ -2299,7 +2776,17 @@ function wireListeners() {
     makeInteractive(el);
   });
   document.querySelectorAll(".mobile-dropdown-item").forEach((el) => {
-    el.onclick = () => navTo(el.dataset.page);
+    el.onclick = (e) => {
+      if (el.dataset.page === "filter") {
+        e.stopPropagation();
+        document.getElementById("mobile-dropdown").classList.remove("open");
+        document.getElementById("filter-dropdown").classList.toggle("open");
+        const fb = document.getElementById("filter-btn");
+        if (fb) fb.classList.toggle("open");
+        return;
+      }
+      navTo(el.dataset.page);
+    };
     makeInteractive(el);
   });
   document.querySelectorAll(".bottom-nav-item").forEach((el) => {
@@ -2332,7 +2819,7 @@ function wireListeners() {
       if (isDetailActive) closeDetail(false);
       if (
         ["home", "movies", "tv", "mylist"].includes(route.page) &&
-        currentPage !== route.page
+        appState.page !== route.page
       ) {
         navTo(route.page, false);
       }
@@ -2348,28 +2835,28 @@ function wireListeners() {
 
   document.querySelectorAll("#result-type button").forEach((btn) => {
     btn.onclick = () => {
-      resultType = btn.dataset.type;
+      searchState.type = btn.dataset.type;
       document
         .querySelectorAll("#result-type button")
         .forEach((b) => b.classList.toggle("active", b === btn));
       renderResultGrid();
     };
   });
-  const resultSortSel = document.getElementById("result-sort");
-  if (resultSortSel)
-    resultSortSel.onchange = () => {
-      resultSort = resultSortSel.value;
+  const sortSel = document.getElementById("result-sort");
+  if (sortSel)
+    sortSel.onchange = () => {
+      searchState.sort = sortSel.value;
       if (
         document.getElementById("search-page").classList.contains("active")
       )
         renderResultGrid();
     };
 
-  const mylistSortSel = document.getElementById("mylist-sort");
-  if (mylistSortSel)
-    mylistSortSel.onchange = () => {
-      mylistSort = mylistSortSel.value;
-      if (currentPage === "mylist") showMyList();
+  const listSortSel = document.getElementById("mylist-sort");
+  if (listSortSel)
+    listSortSel.onchange = () => {
+      uiState.listSort = listSortSel.value;
+      if (appState.page === "mylist") showMyList();
     };
 
   const shuffleBtn = document.getElementById("shuffle-btn");
@@ -2388,7 +2875,7 @@ function wireListeners() {
         }
         openDetail(list[Math.floor(Math.random() * list.length)]);
       };
-      if (trendingData) go(trendingData);
+      if (appState.trending) go(appState.trending);
       else
         tmdb("/trending/all/week")
           .then(go)
@@ -2442,16 +2929,16 @@ function wireListeners() {
   };
   si.oninput = () => {
     sw.classList.toggle("has-text", si.value.trim().length > 0);
-    clearTimeout(searchDebounce);
-    clearTimeout(suggestDebounce);
+    clearTimeout(searchState.searchTimer);
+    clearTimeout(searchState.suggestTimer);
     const val = si.value;
     if (!val.trim()) {
       hideSuggestions();
       showRecentSearches();
       return;
     }
-    suggestDebounce = setTimeout(() => fetchSuggestions(val), 250);
-    searchDebounce = setTimeout(() => {
+    searchState.suggestTimer = setTimeout(() => fetchSuggestions(val), 250);
+    searchState.searchTimer = setTimeout(() => {
       hideSuggestions();
       addRecentSearch(val);
       doSearch(val);
@@ -2484,8 +2971,8 @@ function wireListeners() {
         hovered.click();
         return;
       }
-      clearTimeout(searchDebounce);
-      clearTimeout(suggestDebounce);
+      clearTimeout(searchState.searchTimer);
+      clearTimeout(searchState.suggestTimer);
       hideSuggestions();
       addRecentSearch(si.value);
       doSearch(si.value);
@@ -2520,7 +3007,7 @@ function wireListeners() {
   if (tipCloseBtn) {
     tipCloseBtn.onclick = (e) => {
       e.stopPropagation();
-      if (playerTipTimer) clearTimeout(playerTipTimer);
+      if (playerState.tipTimer) clearTimeout(playerState.tipTimer);
       const topActions = document.querySelector(".player-top-actions");
       if (topActions) topActions.classList.add("faded");
     };
@@ -2529,7 +3016,7 @@ function wireListeners() {
   const tipEl = document.querySelector(".player-top-actions");
   if (tipEl) {
     tipEl.onmouseenter = () => {
-      if (playerTipTimer) clearTimeout(playerTipTimer);
+      if (playerState.tipTimer) clearTimeout(playerState.tipTimer);
     };
     tipEl.onmouseleave = () => {
       resetPlayerTipTimer(4000);
@@ -2571,10 +3058,13 @@ function wireListeners() {
     if (e.key !== "Escape") return;
     const trailerOverlay = document.getElementById("trailer-overlay");
     const legalOverlay = document.getElementById("legal-overlay");
+    const syncOverlay = document.getElementById("sync-overlay");
     if (trailerOverlay && trailerOverlay.classList.contains("active"))
       closeTrailer();
     else if (legalOverlay && legalOverlay.classList.contains("active"))
       closeLegalModal();
+    else if (syncOverlay && syncOverlay.classList.contains("active"))
+      closeSyncModal();
     else if (
       document.getElementById("player-overlay").classList.contains("active")
     )
@@ -2586,14 +3076,14 @@ function wireListeners() {
   };
 
   window.addEventListener("beforeunload", (e) => {
-    if (isPlayerOpen) {
+    if (playerState.isOpen) {
       e.preventDefault();
       e.returnValue = "";
     }
   });
 
   window.addEventListener("message", (ev) => {
-    if (ignoreProgress) return;
+    if (playerState.ignoreMessages) return;
 
     const trustedPlayerOrigin =
       ev.origin === "https://vidlink.pro" ||
@@ -2624,8 +3114,8 @@ function wireListeners() {
             saveProgress({
               id: String(hist.id),
               mediaType: hist.type,
-              season: (nowPlaying && nowPlaying.season) || null,
-              episode: (nowPlaying && nowPlaying.episode) || null,
+              season: (playerState.current && playerState.current.season) || null,
+              episode: (playerState.current && playerState.current.episode) || null,
               currentTime: watched,
               duration: dur,
               progress: dur > 0 ? Math.min(100, (watched / dur) * 100) : 0,
@@ -2634,17 +3124,17 @@ function wireListeners() {
           }
           if (hist.id && hist.mediaType) {
             saveProgress(hist);
-          } else if (nowPlaying && hist[nowPlaying.id]) {
-            const item = hist[nowPlaying.id];
+          } else if (playerState.current && hist[playerState.current.id]) {
+            const item = hist[playerState.current.id];
             const p = item.progress || {};
             const watched = Number(p.watched) || 0;
             const dur = Number(p.duration) || 0;
             if (dur > 0 || watched > 0) {
               saveProgress({
-                id: nowPlaying.id,
-                mediaType: nowPlaying.type,
-                season: nowPlaying.season,
-                episode: nowPlaying.episode,
+                id: playerState.current.id,
+                mediaType: playerState.current.type,
+                season: playerState.current.season,
+                episode: playerState.current.episode,
                 currentTime: watched,
                 duration: dur,
                 progress: dur > 0 ? Math.min(100, (watched / dur) * 100) : 0,
@@ -2666,10 +3156,10 @@ function wireListeners() {
           evt === "seeked" ||
           evt === "ended"
         ) {
-          const id = (nowPlaying && nowPlaying.id) || d.mtmdbId;
-          const mediaType = (nowPlaying && nowPlaying.type) || d.mediaType || "movie";
-          const season = (nowPlaying && nowPlaying.season) || d.season || null;
-          const episode = (nowPlaying && nowPlaying.episode) || d.episode || null;
+          const id = (playerState.current && playerState.current.id) || d.mtmdbId;
+          const mediaType = (playerState.current && playerState.current.type) || d.mediaType || "movie";
+          const season = (playerState.current && playerState.current.season) || d.season || null;
+          const episode = (playerState.current && playerState.current.episode) || d.episode || null;
 
           if (!id) return;
 
@@ -2764,7 +3254,11 @@ function showToast(msg) {
   const t = document.getElementById("account-toast");
   t.textContent = msg;
   t.classList.add("show");
-  setTimeout(() => t.classList.remove("show"), 2500);
+  if (uiState.toastTimer) clearTimeout(uiState.toastTimer);
+  uiState.toastTimer = setTimeout(() => {
+    t.classList.remove("show");
+    uiState.toastTimer = null;
+  }, 2500);
 }
 
 function resetConfirmStates() {
@@ -2804,7 +3298,7 @@ function wireNotifActions() {
   const refreshDot = () => {
     dot.classList.toggle(
       "hidden",
-      localStorage.getItem("vk_whats_new_seen") === VERS,
+      safeStorageGet("vk_whats_new_seen") === VERS,
     );
   };
   refreshDot();
@@ -2813,12 +3307,12 @@ function wireNotifActions() {
     e.stopPropagation();
     drop.classList.toggle("open");
     if (drop.classList.contains("open")) {
-      localStorage.setItem("vk_whats_new_seen", VERS);
+      safeStorageSet("vk_whats_new_seen", VERS);
       refreshDot();
     }
   };
   seenBtn.onclick = () => {
-    localStorage.setItem("vk_whats_new_seen", VERS);
+    safeStorageSet("vk_whats_new_seen", VERS);
     refreshDot();
     drop.classList.remove("open");
   };
@@ -2828,7 +3322,7 @@ function wireSettingsActions() {
   document.getElementById("settings-clear-history").onclick = (e) => {
     e.stopPropagation();
     settingsConfirm(e.currentTarget, () => {
-      localStorage.removeItem("vk_hist");
+      safeStorageRemove("vk_hist");
       invalidateTasteProfile();
       const old = document.querySelector('[data-rowid="continue"]');
       if (old) old.remove();
@@ -2840,9 +3334,9 @@ function wireSettingsActions() {
   document.getElementById("settings-clear-progress").onclick = (e) => {
     e.stopPropagation();
     settingsConfirm(e.currentTarget, () => {
-      Object.keys(localStorage)
+      safeStorageKeys()
         .filter((k) => k.startsWith("vk_p_"))
-        .forEach((k) => localStorage.removeItem(k));
+        .forEach((k) => safeStorageRemove(k));
       showToast("All progress reset");
     });
   };
@@ -2850,9 +3344,10 @@ function wireSettingsActions() {
   document.getElementById("settings-clear-list").onclick = (e) => {
     e.stopPropagation();
     settingsConfirm(e.currentTarget, () => {
-      localStorage.removeItem("vk_mylist");
+      safeStorageRemove("vk_mylist");
+      appState.myListCache = [];
       syncMyListCount();
-      if (currentPage === "mylist") showMyList();
+      if (appState.page === "mylist") showMyList();
       showToast("My List cleared");
     });
   };
@@ -2863,7 +3358,7 @@ function wireSettingsActions() {
       try {
         sessionStorage.clear();
       } catch (_) {}
-      localStorage.removeItem("vk_likes");
+      safeStorageRemove("vk_likes");
       invalidateTasteProfile();
       buildTasteRow();
       showToast("Cache and recommendations cleared");
@@ -2897,7 +3392,15 @@ function wireSettingsActions() {
   }
 }
 
-let syncTimerInterval = null;
+function syncBodyScrollLock() {
+  const detailOpen = document
+    .getElementById("detail-overlay")
+    ?.classList.contains("active");
+  const playerOpen = document
+    .getElementById("player-overlay")
+    ?.classList.contains("active");
+  document.body.style.overflow = detailOpen || playerOpen ? "hidden" : "";
+}
 
 function openSyncModal() {
   const ov = document.getElementById("sync-overlay");
@@ -2916,9 +3419,9 @@ function openSyncModal() {
   document.getElementById("sync-import-status").className = "sync-status";
   document.getElementById("sync-generate").disabled = false;
   document.getElementById("sync-generate").textContent = "Generate PIN";
-  if (syncTimerInterval) {
-    clearInterval(syncTimerInterval);
-    syncTimerInterval = null;
+  if (uiState.syncTimer) {
+    clearInterval(uiState.syncTimer);
+    uiState.syncTimer = null;
   }
   switchSyncTab("export");
   ov.classList.add("active");
@@ -2927,10 +3430,10 @@ function openSyncModal() {
 
 function closeSyncModal() {
   document.getElementById("sync-overlay").classList.remove("active");
-  document.body.style.overflow = "";
-  if (syncTimerInterval) {
-    clearInterval(syncTimerInterval);
-    syncTimerInterval = null;
+  syncBodyScrollLock();
+  if (uiState.syncTimer) {
+    clearInterval(uiState.syncTimer);
+    uiState.syncTimer = null;
   }
 }
 
@@ -2956,11 +3459,7 @@ function closeTrailer() {
   if (!ov) return;
   ov.classList.remove("active");
   if (frame) frame.innerHTML = "";
-  document.body.style.overflow = document
-    .getElementById("detail-overlay")
-    .classList.contains("active")
-    ? "hidden"
-    : "";
+  syncBodyScrollLock();
 }
 
 (function wireTrailerModal() {
@@ -2984,7 +3483,7 @@ function closeLegalModal() {
   const ov = document.getElementById("legal-overlay");
   if (!ov) return;
   ov.classList.remove("active");
-  document.body.style.overflow = "";
+  syncBodyScrollLock();
 }
 
 (function wireLegalModal() {
@@ -3028,13 +3527,12 @@ function switchSyncTab(tab) {
 function getSyncData() {
   const data = {};
   const prefixes = ["vk_hist", "vk_mylist", "vk_likes", "vk_p_"];
-  for (let i = 0; i < localStorage.length; i++) {
-    const key = localStorage.key(i);
+  for (const key of safeStorageKeys()) {
     if (prefixes.some((p) => key.startsWith(p))) {
       try {
-        data[key] = JSON.parse(localStorage.getItem(key));
+        data[key] = JSON.parse(safeStorageGet(key));
       } catch (_) {
-        data[key] = localStorage.getItem(key);
+        data[key] = safeStorageGet(key);
       }
     }
   }
@@ -3274,14 +3772,14 @@ async function generateSyncCode() {
     btn.textContent = "Generate New PIN";
     btn.disabled = false;
 
-    if (syncTimerInterval) clearInterval(syncTimerInterval);
+    if (uiState.syncTimer) clearInterval(uiState.syncTimer);
     let remaining = 600;
     timerEl.textContent = "Expires in 10:00";
-    syncTimerInterval = setInterval(() => {
+    uiState.syncTimer = setInterval(() => {
       remaining--;
       if (remaining <= 0) {
-        clearInterval(syncTimerInterval);
-        syncTimerInterval = null;
+        clearInterval(uiState.syncTimer);
+        uiState.syncTimer = null;
         timerEl.textContent = "PIN expired";
         pinDisplay.textContent = "------";
         pinDisplay.classList.remove("active", "copied");
@@ -3336,14 +3834,15 @@ async function importSyncCode() {
 
     const entries = Object.entries(parsed.d);
     entries.forEach(([key, value]) => {
-      localStorage.setItem(key, JSON.stringify(value));
+      safeStorageSet(key, JSON.stringify(value));
     });
+    if (parsed.d.vk_mylist !== undefined) appState.myListCache = null;
 
     status.textContent =
       `Synced ${entries.length} item${entries.length > 1 ? "s" : ""} successfully!`;
     status.className = "sync-status success";
     syncMyListCount();
-    if (currentPage === "mylist") showMyList();
+    if (appState.page === "mylist") showMyList();
     showToast("Data synced successfully!");
     setTimeout(() => {
       closeSyncModal();
@@ -3388,8 +3887,5 @@ async function importSyncCode() {
 })();
 
 function hideLoader() {
-  setTimeout(
-    () => document.getElementById("loader-screen").classList.add("hidden"),
-    800,
-  );
+  document.getElementById("loader-screen")?.classList.add("hidden");
 }
