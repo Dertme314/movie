@@ -63,7 +63,11 @@ function cyclePlayerSource(reloadIfPlaying = true) {
 
     const frame = document.getElementById("player-frame");
     if (frame) {
+      playerState.ignoreMessages = true;
+      playerState.current.expectedResume = resumeAt;
+      playerState.current.userSeeked = false;
       frame.innerHTML = `<iframe src="${url}" allow="encrypted-media; autoplay *; fullscreen *; picture-in-picture" allowfullscreen></iframe>`;
+      playerState.ignoreMessages = false;
     }
   }
 }
@@ -1402,7 +1406,14 @@ function playContent(item, season, episode, updateUrl = true) {
     color: "e50914",
   });
 
-  playerState.current = { id: item.id, type: item.type, season: s, episode: e };
+  playerState.current = {
+    id: String(item.id),
+    type: item.type,
+    season: s,
+    episode: e,
+    expectedResume: resumeAt,
+    userSeeked: false,
+  };
   playerState.isOpen = true;
 
   closeDetail(false);
@@ -1427,8 +1438,6 @@ function playContent(item, season, episode, updateUrl = true) {
     );
   }
 
-  playerState.ignoreMessages = false;
-
   // A quick close (or a second Play) must never let a stale timer inject an
   // iframe and start audio in the background.
   if (playerState.mountTimer) clearTimeout(playerState.mountTimer);
@@ -1438,6 +1447,7 @@ function playContent(item, season, episode, updateUrl = true) {
     if (!playerState.isOpen || playerState.current !== mountItem) return;
     const frame = document.getElementById("player-frame");
     if (!frame) return;
+    playerState.ignoreMessages = false;
     frame.innerHTML = `<iframe src="${url}" allow="encrypted-media; autoplay *; fullscreen *; picture-in-picture" allowfullscreen></iframe>`;
   }, 150);
 
@@ -1869,7 +1879,11 @@ function buildContinueRow() {
   if (old) old.remove();
   const h = readJsonArray("vk_hist").filter((x) => {
     const p = getProgress(x.id, x.type);
-    return p && ((p.currentTime || 0) > 0 || (p.progress || 0) > 0);
+    return (
+      p &&
+      !(x.type === "movie" && (p.progress || 0) >= 95) &&
+      ((p.currentTime || 0) > 0 || (p.progress || 0) > 0)
+    );
   });
   if (!h.length) return;
   const main = document.getElementById("main-rows");

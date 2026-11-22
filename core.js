@@ -53,16 +53,15 @@ const PROVIDERS = {
   },
   vidsrc: {
     label: "VidSrc",
-    buildUrl({ type, id, season, episode, progress, color }) {
+    buildUrl({ type, id, season, episode, color }) {
       const c = color || "e50914";
-      const resumeParam = progress > 5 ? `&t=${Math.floor(progress)}` : "";
       const brand = SITE_URL
         ? `&backbutton=${encodeURIComponent(SITE_URL)}${SITE_LOGO ? `&logo=${encodeURIComponent(SITE_LOGO)}` : ""}`
         : "";
       if (type === "tv") {
-        return `${VIDSRC_BASE}/tv/${id}/${season}/${episode}?autoplay=true&colour=${c}&autonextepisode=true${brand}${resumeParam}`;
+        return `${VIDSRC_BASE}/tv/${id}/${season}/${episode}?autoplay=true&colour=${c}&autonextepisode=true${brand}`;
       }
-      return `${VIDSRC_BASE}/movie/${id}?autoplay=true&colour=${c}${brand}${resumeParam}`;
+      return `${VIDSRC_BASE}/movie/${id}?autoplay=true&colour=${c}${brand}`;
     },
   },
 };
@@ -153,18 +152,6 @@ playerState.source = resolvePlayerSource();
 function providerLabel() {
   return (PROVIDERS[playerState.source] || PROVIDERS.vidlink || PROVIDERS.vidy).label;
 }
-// pls dont steal my api key, i worked hard for it technically this was supposed to be delete a while ago but i still need it for testing so i guess ill leave it here for now
-
-const IS_LOCAL =
-  location.hostname === "localhost" ||
-  location.hostname === "127.0.0.1" ||
-  location.protocol === "file:";
-
-const API_KEY = IS_LOCAL ? "85134f05e0f15fe779e23cd56c1a08d5" : null;
-
-const BASE = IS_LOCAL ? "https://api.themoviedb.org/3" : "";
-
-
 const HTML_ESCAPES = {
   "&": "&amp;",
   "<": "&lt;",
@@ -361,17 +348,8 @@ const CACHE_TTL = 30 * 60 * 1000;
 
 
 async function tmdb(ep, extra = {}) {
-  let url;
-  if (IS_LOCAL) {
-    const sep = ep.includes("?") ? "&" : "?";
-    url = `${BASE}${ep}${sep}api_key=${API_KEY}&language=en-US`;
-    Object.entries(extra).forEach(
-      ([k, v]) => (url += `&${k}=${encodeURIComponent(v)}`),
-    );
-  } else {
-    const params = new URLSearchParams({ ep, ...extra });
-    url = `/api/tmdb?${params.toString()}`;
-  }
+  const params = new URLSearchParams({ ep, ...extra });
+  const url = `/api/tmdb?${params.toString()}`;
 
   const cacheKey = "tmdb_" + ep + JSON.stringify(extra);
   if (!Object.keys(extra).includes("query")) {
@@ -953,51 +931,87 @@ function saveProgress(data) {
   if (!data || !data.id || !data.mediaType) return;
   const id = String(data.id);
   const mediaType = data.mediaType;
+  const season = mediaType === "tv" ? Number(data.season) || null : null;
+  const episode = mediaType === "tv" ? Number(data.episode) || null : null;
 
-  const existing =
-    getProgress(id, mediaType, data.season, data.episode) ||
-    getProgress(id, mediaType);
+  let existing = null;
+  if (mediaType === "tv" && season && episode) {
+    existing = getProgress(id, mediaType, season, episode);
+    if (!existing) {
+      const showProgress = getProgress(id, mediaType);
+      if (
+        showProgress &&
+        Number(showProgress.season) === season &&
+        Number(showProgress.episode) === episode
+      ) {
+        existing = showProgress;
+      }
+    }
+  } else {
+    existing = getProgress(id, mediaType);
+  }
 
-  const newCurrentTime =
-    typeof data.currentTime === "number" ? data.currentTime : data.currentTime || 0;
-  const newDuration =
-    typeof data.duration === "number" ? data.duration : data.duration || 0;
-  const newProgress =
-    typeof data.progress === "number" ? data.progress : data.progress || 0;
+  const newCurrentTime = Number(data.currentTime) || 0;
+  const newDuration = Number(data.duration) || 0;
+  const newProgress = Number(data.progress) || 0;
+  const current = playerState.current;
+  const sameActiveItem =
+    current &&
+    String(current.id) === id &&
+    current.type === mediaType &&
+    (mediaType !== "tv" ||
+      ((!season || Number(current.season) === season) &&
+        (!episode || Number(current.episode) === episode)));
 
-  // Protect against overwriting valid saved progress with initial 0/near-0 values when player first mounts
   if (
+    !data.isExplicitSeek &&
     existing &&
     existing.currentTime > 5 &&
-    newCurrentTime < 3 &&
+    newCurrentTime < 5 &&
     newProgress < 1
   ) {
     return;
   }
 
+  const referenceTime = Math.max(
+    existing ? Number(existing.currentTime) || 0 : 0,
+    sameActiveItem ? Number(current.expectedResume) || 0 : 0,
+  );
+  if (
+    sameActiveItem &&
+    !current.userSeeked &&
+    !data.isExplicitSeek &&
+    referenceTime > 15 &&
+    newProgress < 95 &&
+    newCurrentTime < referenceTime - 15
+  ) {
+    return;
+  }
+
   const payload = {
-    id: id,
-    mediaType: mediaType,
-    currentTime:
-      newCurrentTime > 0
+    id,
+    mediaType,
+    currentTime: data.isExplicitSeek
+      ? newCurrentTime
+      : newCurrentTime > 0
         ? newCurrentTime
         : existing
-        ? existing.currentTime || 0
-        : 0,
-    duration:
-      newDuration > 0
-        ? newDuration
-        : existing
+          ? existing.currentTime || 0
+          : 0,
+    duration: newDuration > 0
+      ? newDuration
+      : existing
         ? existing.duration || 0
         : 0,
-    progress:
-      newProgress > 0
+    progress: data.isExplicitSeek
+      ? newProgress
+      : newProgress > 0
         ? newProgress
         : existing
-        ? existing.progress || 0
-        : 0,
-    season: data.season || (existing ? existing.season : null),
-    episode: data.episode || (existing ? existing.episode : null),
+          ? existing.progress || 0
+          : 0,
+    season: season || (existing ? existing.season : null),
+    episode: episode || (existing ? existing.episode : null),
     updatedAt: Date.now(),
   };
 

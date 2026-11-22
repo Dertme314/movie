@@ -796,117 +796,162 @@ function wireListeners() {
     }
   });
 
-  window.addEventListener("message", (ev) => {
-    if (playerState.ignoreMessages) return;
+  const trustedPlayerOrigins = new Set([
+    "https://vidlink.pro",
+    "https://www.vidlink.pro",
+    "https://vidy.st",
+    "https://www.vidy.st",
+    "https://vidsrc.ru",
+    "https://www.vidsrc.ru",
+  ]);
 
-    const trustedPlayerOrigin =
-      ev.origin === "https://vidlink.pro" ||
-      ev.origin === "https://www.vidlink.pro" ||
-      ev.origin === "https://vidy.st" ||
-      ev.origin === "https://www.vidy.st" ||
-      ev.origin === "https://vidsrc.ru" ||
-      ev.origin === "https://www.vidsrc.ru";
-    if (!trustedPlayerOrigin) return;
+  window.addEventListener("message", (ev) => {
+    if (playerState.ignoreMessages || !trustedPlayerOrigins.has(ev.origin)) return;
 
     try {
       const msg = typeof ev.data === "string" ? JSON.parse(ev.data) : ev.data;
       if (!msg || typeof msg !== "object") return;
 
-      // Handle MEDIA_DATA (from Vidy, VidLink or VidSrc)
+      const current = playerState.current || {};
       if (msg.type === "MEDIA_DATA" && msg.data) {
-        const hist = typeof msg.data === "string" ? JSON.parse(msg.data) : msg.data;
-        if (hist) {
-          // vidsrc.ru sends { id, type: 'movie'|'tv', title, progress: { watched, duration } }
+        const history =
+          typeof msg.data === "string" ? JSON.parse(msg.data) : msg.data;
+        if (!history || typeof history !== "object") return;
+
+        const saveMediaItem = (item, fallbackId) => {
+          if (!item || typeof item !== "object") return;
+          const id = String(item.id || fallbackId || "");
+          const mediaType = item.mediaType || item.type || current.type;
+          if (!id || (mediaType !== "movie" && mediaType !== "tv")) return;
+          if (current.id && id !== String(current.id)) return;
+
+          const season =
+            Number(item.season || item.last_season_watched || current.season) ||
+            null;
+          const episode =
+            Number(item.episode || item.last_episode_watched || current.episode) ||
+            null;
+          let progress = item.progress || {};
+          if (mediaType === "tv" && season && episode && item.show_progress) {
+            const episodeKey = `s${season}e${episode}`;
+            const episodeProgress = item.show_progress[episodeKey]?.progress;
+            if (episodeProgress) progress = episodeProgress;
+          }
+
+          const currentTime =
+            Number(item.currentTime ?? progress.currentTime ?? progress.watched) ||
+            0;
+          const duration = Number(item.duration ?? progress.duration) || 0;
+          if (currentTime <= 0) return;
+
           if (
-            hist.id &&
-            !hist.mediaType &&
-            (hist.type === "movie" || hist.type === "tv")
+            mediaType === "tv" &&
+            current.id &&
+            String(current.id) === id &&
+            season &&
+            episode &&
+            (Number(current.season) !== season ||
+              Number(current.episode) !== episode)
           ) {
-            const p = hist.progress || {};
-            const watched = Number(p.watched) || 0;
-            const dur = Number(p.duration) || 0;
-            saveProgress({
-              id: String(hist.id),
-              mediaType: hist.type,
-              season: (playerState.current && playerState.current.season) || null,
-              episode: (playerState.current && playerState.current.episode) || null,
-              currentTime: watched,
-              duration: dur,
-              progress: dur > 0 ? Math.min(100, (watched / dur) * 100) : 0,
-            });
-            return;
+            current.season = season;
+            current.episode = episode;
+            current.expectedResume = 0;
+            current.userSeeked = false;
           }
-          if (hist.id && hist.mediaType) {
-            saveProgress(hist);
-          } else if (playerState.current && hist[playerState.current.id]) {
-            const item = hist[playerState.current.id];
-            const p = item.progress || {};
-            const watched = Number(p.watched) || 0;
-            const dur = Number(p.duration) || 0;
-            if (dur > 0 || watched > 0) {
-              saveProgress({
-                id: playerState.current.id,
-                mediaType: playerState.current.type,
-                season: playerState.current.season,
-                episode: playerState.current.episode,
-                currentTime: watched,
-                duration: dur,
-                progress: dur > 0 ? Math.min(100, (watched / dur) * 100) : 0,
-              });
-            }
-          }
+
+          saveProgress({
+            id,
+            mediaType,
+            season,
+            episode,
+            currentTime,
+            duration,
+            progress:
+              duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0,
+          });
+        };
+
+        if (
+          history.id &&
+          (history.type === "movie" ||
+            history.type === "tv" ||
+            history.mediaType)
+        ) {
+          saveMediaItem(history);
+        } else if (current.id && history[current.id]) {
+          saveMediaItem(history[current.id], current.id);
         }
         return;
       }
 
-      // Handle PLAYER_EVENT (lifecycle events from VidLink / Vidy)
-      if (msg.type === "PLAYER_EVENT") {
-        const d = msg.data || msg;
-        const evt = d.event || msg.event;
-        if (
-          evt === "timeupdate" ||
-          evt === "play" ||
-          evt === "pause" ||
-          evt === "seeked" ||
-          evt === "ended"
-        ) {
-          const id = (playerState.current && playerState.current.id) || d.mtmdbId;
-          const mediaType = (playerState.current && playerState.current.type) || d.mediaType || "movie";
-          const season = (playerState.current && playerState.current.season) || d.season || null;
-          const episode = (playerState.current && playerState.current.episode) || d.episode || null;
-
-          if (!id) return;
-
-          const currentTime =
-            typeof d.currentTime === "number" && d.currentTime > 0
-              ? d.currentTime
-              : typeof msg.currentTime === "number" && msg.currentTime > 0
-                ? msg.currentTime
-                : 0;
-          const duration =
-            typeof d.duration === "number" && d.duration > 0
-              ? d.duration
-              : typeof msg.duration === "number" && msg.duration > 0
-                ? msg.duration
-                : 0;
-
-          saveProgress({
-            id: String(id),
-            mediaType: mediaType,
-            season: season,
-            episode: episode,
-            currentTime,
-            duration,
-            progress:
-              duration > 0
-                ? Math.min(100, (currentTime / duration) * 100)
-                : evt === "ended"
-                  ? 100
-                  : 0,
-          });
-        }
+      const data =
+        msg.type === "PLAYER_EVENT" && msg.data
+          ? typeof msg.data === "string"
+            ? JSON.parse(msg.data)
+            : msg.data
+          : msg;
+      const eventName = data.event || msg.event;
+      if (
+        eventName !== "timeupdate" &&
+        eventName !== "play" &&
+        eventName !== "pause" &&
+        eventName !== "seeked" &&
+        eventName !== "ended"
+      ) {
+        return;
       }
-    } catch (_) {}
+
+      const id = current.id || data.tmdbId || data.mtmdbId || data.id;
+      const mediaType = current.type || data.mediaType || data.type || "movie";
+      const season = Number(data.season || current.season) || null;
+      const episode = Number(data.episode || current.episode) || null;
+      if (!id || (mediaType !== "movie" && mediaType !== "tv")) return;
+
+      const currentTime = Number(data.currentTime ?? msg.currentTime) || 0;
+      const duration = Number(data.duration ?? msg.duration) || 0;
+      if (
+        currentTime <= 0 &&
+        eventName !== "ended" &&
+        eventName !== "seeked"
+      ) {
+        return;
+      }
+
+      if (
+        mediaType === "tv" &&
+        current.id &&
+        String(current.id) === String(id) &&
+        season &&
+        episode &&
+        (Number(current.season) !== season ||
+          Number(current.episode) !== episode)
+      ) {
+        current.season = season;
+        current.episode = episode;
+        current.expectedResume = 0;
+        current.userSeeked = false;
+      }
+      if (eventName === "seeked" && current.id === String(id))
+        current.userSeeked = true;
+
+      saveProgress({
+        id: String(id),
+        mediaType,
+        season,
+        episode,
+        currentTime,
+        duration,
+        isExplicitSeek: eventName === "seeked",
+        progress:
+          duration > 0
+            ? Math.min(100, (currentTime / duration) * 100)
+            : eventName === "ended"
+              ? 100
+              : 0,
+      });
+    } catch (error) {
+      console.warn("Player message parse error:", error);
+    }
   });
 
   const avatar = document.getElementById("nav-avatar");

@@ -4,7 +4,7 @@
   "description": "Dert - Premium Movies & TV Shows",
   "type": "module",
   "scripts": {
-    "dev": "npx http-server -p 8080",
+    "dev": "vercel dev",
     "test": "node --test"
   },
   "keywords": [
