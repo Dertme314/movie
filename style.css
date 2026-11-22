@@ -302,9 +302,9 @@ img {
 }
 
 .filter-dropdown {
-    position: absolute;
-    top: calc(100% + 20px);
-    left: 50%;
+    position: fixed;
+    top: var(--filter-dropdown-top, 88px);
+    left: var(--filter-dropdown-left, 50%);
     transform: translateX(-50%) translateY(-10px);
     background: rgba(20, 20, 20, 0.95);
     backdrop-filter: blur(24px);
@@ -1511,15 +1511,19 @@ img {
     margin: 0 0 12px;
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    background: rgba(0, 0, 0, .65);
-    border: 1px solid rgba(255, 255, 255, .12);
+    gap: 8px;
+    background: linear-gradient(90deg, rgba(229, 9, 20, .18), rgba(0, 0, 0, .58));
+    border: 1px solid rgba(255, 255, 255, .14);
+    box-shadow: 0 6px 22px rgba(0, 0, 0, .24);
     color: #fff;
-    font-size: .8rem;
-    font-weight: 600;
-    padding: 6px 12px;
-    border-radius: 4px;
-    backdrop-filter: blur(8px);
+    font-size: .72rem;
+    font-weight: 800;
+    letter-spacing: .7px;
+    line-height: 1;
+    text-transform: uppercase;
+    padding: 7px 10px 7px 8px;
+    border-radius: 999px;
+    backdrop-filter: blur(12px);
 }
 
 .hero-pick-label.hidden {
@@ -1527,7 +1531,16 @@ img {
 }
 
 .hero-pick-label::before {
-    content: "✨";
+    content: "";
+    width: 12px;
+    height: 12px;
+    flex: 0 0 12px;
+    background:
+        linear-gradient(90deg, transparent 42%, #fff 42%, #fff 58%, transparent 58%),
+        linear-gradient(0deg, transparent 42%, #fff 42%, #fff 58%, transparent 58%);
+    border-radius: 50%;
+    filter: drop-shadow(0 0 5px rgba(229, 9, 20, .9));
+    box-shadow: inset 0 0 0 5px #e50914;
 }
 
 .card-new {
@@ -2496,11 +2509,11 @@ img {
 }
 
 .ep-card.current {
-    box-shadow: inset 2px 0 0 #e50914;
     background: rgba(255, 255, 255, .03);
 }
 
-.ep-resume {
+.ep-resume,
+.ep-watched {
     margin-left: auto;
     color: #b7b7b7;
     font-size: .64rem;
@@ -2511,14 +2524,6 @@ img {
 
 .ep-card.watched .ep-index {
     color: #7a7a7a;
-}
-
-.ep-done {
-    font-size: .72rem;
-    color: #46d369;
-    margin-left: auto;
-    margin-right: 8px;
-    line-height: 1;
 }
 
 .ep-progress {
@@ -3297,7 +3302,8 @@ footer {
     }
 
     .hero-pick-label {
-        display: none;
+        font-size: .68rem;
+        padding: 6px 9px 6px 7px;
     }
 
     .hero-actions {

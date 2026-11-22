@@ -1,4 +1,4 @@
-/* ui.js — skeletons, hero, rows/cards, search, detail, player */
+/* ui.js - skeletons, hero, rows/cards, search, detail, player */
 function resetSearchState() {
   clearTimeout(searchState.searchTimer);
   clearTimeout(searchState.suggestTimer);
@@ -474,7 +474,7 @@ function makeCard(item, badgeType, idx, options = {}) {
     };
     card.appendChild(img);
 
-    // 2:3 poster art already has the title baked in — duplicating it in white
+    // 2:3 poster art already has the title baked in - duplicating it in white
     // text on top looks broken. Only a 16:9 backdrop needs a readable title.
     if (!item.poster) {
       restingTitle = document.createElement("div");
@@ -763,7 +763,7 @@ function renderHero() {
   const pickLabel = document.getElementById("hero-pick-label");
   if (pickLabel) {
     if (appState.hero.fromTaste && heroMatch) {
-      pickLabel.textContent = "We think you’ll love this!";
+      pickLabel.textContent = "Picked for you";
       pickLabel.classList.remove("hidden");
     } else {
       pickLabel.textContent = "";
@@ -774,7 +774,7 @@ function renderHero() {
   const playBtn = document.getElementById("hero-play-btn");
   if (playBtn) {
     // A future release date is authoritative even when the release-info
-    // append is missing — never offer Play for a title that isn't out yet.
+    // append is missing - never offer Play for a title that isn't out yet.
     const futureRelease = releaseStatus(hero) === false;
     const needsTrailer = futureRelease || heroNeedsTrailer(hero);
     const useTrailer = needsTrailer && hero.trailerKey;
@@ -828,7 +828,7 @@ function setupDetailPlayBtn(item, details) {
   const pr = getProgress(item.id, item.type);
   const resume = resumeDescriptor(item);
   const availability = playbackStatus(item);
-  if (NOT_PLAYABLE.includes(availability)) {
+  if (isPlaybackBlocked(item)) {
     const span = pb.querySelector("span");
     if (item.trailerKey) {
       span.textContent = "Play Trailer";
@@ -1331,7 +1331,7 @@ async function fetchEps(tvId, sNum) {
                     <div class="ep-info">
                         <div class="ep-info-top">
                             <span class="ep-name">${escapeHtml(ep.name) || "Episode " + ep.episode_number}</span>
-                            ${isDone ? '<span class="ep-done" aria-label="Watched">✓</span>' : isCurrent ? `<span class="ep-resume" title="Resume S${sNum}:E${ep.episode_number}">Resume</span>` : ""}
+                            ${isDone ? '<span class="ep-watched">Watched</span>' : isCurrent ? `<span class="ep-resume" title="Resume S${sNum}:E${ep.episode_number}">Resume</span>` : ""}
                             <span class="ep-len">${escapeHtml(rt)}</span>
                         </div>
                         <div class="ep-synopsis">${escapeHtml(ep.overview || "")}</div>
@@ -1368,10 +1368,13 @@ function getResumePosition(id, type, season, episode) {
 
 function playContent(item, season, episode, updateUrl = true) {
   if (!item) return;
-  if (NOT_PLAYABLE.includes(playbackStatus(item))) {
+  const availability = playbackStatus(item);
+  if (isPlaybackBlocked(item)) {
     warnUnreleased(item);
     return;
   }
+  if (availability === "theatrical")
+    showToast(`${unavailableMessage(item)} Trying anyway.`);
   saveHistory(item);
 
   destroyPlayerFrame();
@@ -1870,13 +1873,13 @@ function buildContinueRow() {
   });
   if (!h.length) return;
   const main = document.getElementById("main-rows");
-  main.insertBefore(
-    makeRow(
-      { id: "continue", title: "Continue Watching for You", mediaType: "all" },
-      h,
-    ),
-    main.firstChild,
+  const row = makeRow(
+    { id: "continue", title: "Continue Watching for You", mediaType: "all" },
+    h,
   );
+  main.insertBefore(row, main.firstChild);
+  const track = row.querySelector(".slider-track");
+  if (track) updateTrackEdges(track);
 }
 
 

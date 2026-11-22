@@ -1,4 +1,4 @@
-/* script.js — boot, router, listeners, utility modals */
+/* script.js - boot, router, listeners, utility modals */
 const APP_VERSION = "v1.1.2";
 
 function parseHash(hashStr) {
@@ -149,7 +149,7 @@ function closeTopmostModal() {
 }
 
 
-const BASE_TITLE = "Dert — Movies & TV Shows";
+const BASE_TITLE = "Dert - Movies & TV Shows";
 
 const PAGE_TITLES = {
   home: "",
@@ -161,7 +161,7 @@ const PAGE_TITLES = {
 
 
 function setDocumentTitle(label) {
-  document.title = label ? `${label} — Dert` : BASE_TITLE;
+  document.title = label ? `${label} - Dert` : BASE_TITLE;
 }
 
 
@@ -336,8 +336,25 @@ async function loadPlayerFromUrl(type, id, season, episode) {
 
 // One place owns the open state so the desktop Filter link, the Browse menu,
 // and the mobile Genres tab can never disagree.
+function positionFilterDropdown() {
+  const drop = document.getElementById("filter-dropdown");
+  const desktopBtn = document.getElementById("filter-btn");
+  if (!drop || !desktopBtn || window.innerWidth <= 768) return;
+
+  const rect = desktopBtn.getBoundingClientRect();
+  const halfWidth = drop.offsetWidth / 2;
+  const center = Math.min(
+    Math.max(rect.left + rect.width / 2, halfWidth + 8),
+    window.innerWidth - halfWidth - 8,
+  );
+  drop.style.setProperty("--filter-dropdown-left", `${center}px`);
+  drop.style.setProperty("--filter-dropdown-top", `${rect.bottom + 12}px`);
+}
+
+
 function setFilterDropdown(open) {
   const drop = document.getElementById("filter-dropdown");
+  if (open) positionFilterDropdown();
   if (drop) drop.classList.toggle("open", open);
   const desktopBtn = document.getElementById("filter-btn");
   if (desktopBtn) desktopBtn.classList.toggle("open", open);
@@ -347,6 +364,16 @@ function setFilterDropdown(open) {
     mobileBtn.setAttribute("aria-expanded", String(open));
   }
 }
+
+
+window.addEventListener(
+  "resize",
+  () => {
+    const drop = document.getElementById("filter-dropdown");
+    if (drop && drop.classList.contains("open")) positionFilterDropdown();
+  },
+  { passive: true },
+);
 
 
 function closeFilterDropdown() {
@@ -1337,7 +1364,7 @@ async function generateSyncCode() {
         pinDisplay.removeAttribute("title");
         pinDisplay.onclick = null;
         pinDisplay.onkeydown = null;
-        status.textContent = "PIN expired — generate a new one";
+        status.textContent = "PIN expired - generate a new one";
         status.className = "sync-status error";
         return;
       }
@@ -1405,7 +1432,7 @@ async function importSyncCode() {
   } catch (e) {
     const msg =
       e.message === "Code not found or expired"
-        ? "PIN not found or expired — try again"
+        ? "PIN not found or expired - try again"
         : e.message || "Sync failed";
     status.textContent = msg;
     status.className = "sync-status error";

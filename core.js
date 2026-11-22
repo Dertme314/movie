@@ -1,4 +1,4 @@
-/* core.js — constants, state, storage, API + taste engine, sync validators */
+/* core.js - constants, state, storage, API + taste engine, sync validators */
 const IMG = "https://image.tmdb.org/t/p";
 
 
@@ -411,6 +411,7 @@ const UNRELEASED_STATUSES = [
 const HOME_RELEASE_TYPES = [4, 5, 6]; // Digital, Physical, TV
 
 const NOT_PLAYABLE = ["unreleased", "premiere", "theatrical"];
+const BLOCKED_PLAYBACK_STATUSES = ["unreleased", "premiere"];
 
 
 function parseReleaseDate(value) {
@@ -449,8 +450,9 @@ function releaseStatus(item, detail) {
 // for anything we can prove is still in the future.
 function isReleased(item, detail) {
   if (!item) return false;
-  if (UNRELEASED_STATUSES.includes(item.releaseStatus)) return false;
-  return releaseStatus(item, detail) !== false;
+  const dateStatus = releaseStatus(item, detail);
+  if (dateStatus !== null) return dateStatus;
+  return !UNRELEASED_STATUSES.includes(item.releaseStatus);
 }
 
 
@@ -463,9 +465,7 @@ function isRecent(dateStr, days = 14) {
 
 
 function isUnreleased(item) {
-  if (!item) return false;
-  if (UNRELEASED_STATUSES.includes(item.releaseStatus)) return true;
-  return releaseStatus(item) === false;
+  return Boolean(item) && !isReleased(item);
 }
 
 
@@ -527,17 +527,22 @@ function playbackStatus(item) {
 }
 
 
+function isPlaybackBlocked(item) {
+  return BLOCKED_PLAYBACK_STATUSES.includes(playbackStatus(item));
+}
+
+
 function unavailableMessage(item) {
   if (item?.releaseStatus === "Canceled")
     return `${item.title} was canceled and won't play.`;
   const status = playbackStatus(item);
   if (status === "premiere")
-    return `${item.title} has only premiered so far — a public release isn't confirmed.`;
+    return `${item.title} has only premiered so far - a public release isn't confirmed.`;
   if (status === "theatrical")
-    return `${item.title} is in theaters, not confirmed for streaming yet.`;
+    return `${item.title} is only in theaters, so streaming may not work.`;
   const when = releaseLabel(item);
   return when
-    ? `${item.title} isn't out yet — releases ${when}. It likely won't play.`
+    ? `${item.title} isn't out yet - releases ${when}. It likely won't play.`
     : `${item.title} isn't out yet. It likely won't play.`;
 }
 
@@ -588,7 +593,7 @@ function pickTrailer(data) {
 
 
 function heroNeedsTrailer(item) {
-  return NOT_PLAYABLE.includes(playbackStatus(item));
+  return isPlaybackBlocked(item);
 }
 
 
