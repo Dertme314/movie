@@ -459,11 +459,13 @@ function makeCard(item, badgeType, idx, options = {}) {
   card.setAttribute("role", "button");
   card.setAttribute("aria-label", `View details for ${item.title}`);
 
-  if (item.poster) {
+  const cardImage = item.poster || item.backdrop;
+  if (cardImage) {
     const img = document.createElement("img");
     img.loading = "lazy";
     img.alt = item.title;
-    img.src = item.poster;
+    img.src = cardImage;
+    let restingTitle = null;
     img.onerror = () => {
       img.remove();
       card.classList.add("no-img");
@@ -472,11 +474,14 @@ function makeCard(item, badgeType, idx, options = {}) {
     };
     card.appendChild(img);
 
-    // Textless TMDB artwork otherwise looks like a strip of stock photos.
-    const restingTitle = document.createElement("div");
-    restingTitle.className = "card-resting-title";
-    restingTitle.textContent = item.title;
-    card.appendChild(restingTitle);
+    // 2:3 poster art already has the title baked in — duplicating it in white
+    // text on top looks broken. Only a 16:9 backdrop needs a readable title.
+    if (!item.poster) {
+      restingTitle = document.createElement("div");
+      restingTitle.className = "card-resting-title";
+      restingTitle.textContent = item.title;
+      card.appendChild(restingTitle);
+    }
   } else {
     card.classList.add("no-img");
     card.textContent = item.title;
@@ -602,14 +607,16 @@ async function pickHero(pageType = appState.page) {
     try {
       const items = await fetchTasteCandidates();
       if (requestId !== appState.heroRequest) return;
-      const ok = items
+      const use = items
         .filter(
           (item) =>
-            item.backdrop && item.desc && matchesType(item) && computeMatch(item),
+            item.backdrop &&
+            item.desc &&
+            matchesType(item) &&
+            isReleased(item) &&
+            computeMatch(item),
         )
         .sort((a, b) => computeMatch(b) - computeMatch(a));
-      const pool = ok.filter((item) => !isUnreleased(item));
-      const use = pool.length ? pool : ok;
       if (use.length) {
         return setHero(
           use[Math.floor(Math.random() * Math.min(use.length, 5))],
@@ -628,9 +635,9 @@ async function pickTrendingHero(heroType = null, requestId = appState.heroReques
     const all = (data.results || [])
       .map((r) => norm(r))
       .filter((i) => i && i.backdrop && i.desc);
-    const typed = all.filter((i) => !heroType || i.type === heroType);
-    const pool = typed.filter((item) => !isUnreleased(item));
-    const list = pool.length ? pool : typed.length ? typed : all;
+    const list = all.filter(
+      (i) => (!heroType || i.type === heroType) && isReleased(i),
+    );
     if (!list.length) return;
     return setHero(
       list[Math.floor(Math.random() * Math.min(list.length, 6))],
@@ -766,19 +773,29 @@ function renderHero() {
 
   const playBtn = document.getElementById("hero-play-btn");
   if (playBtn) {
-    const needsTrailer = heroNeedsTrailer(hero);
+    // A future release date is authoritative even when the release-info
+    // append is missing — never offer Play for a title that isn't out yet.
+    const futureRelease = releaseStatus(hero) === false;
+    const needsTrailer = futureRelease || heroNeedsTrailer(hero);
     const useTrailer = needsTrailer && hero.trailerKey;
     const resume = useTrailer ? null : resumeDescriptor(hero);
     const label = playBtn.querySelector("span");
     if (label)
-      label.textContent = useTrailer
+      label.textContent = futureRelease
+        ? useTrailer
+          ? "Watch Trailer"
+          : "Coming Soon"
+        : useTrailer
         ? "Play Trailer"
         : resume
         ? resume.label
         : "Play";
-    playBtn.style.display = needsTrailer && !hero.trailerKey ? "none" : "";
+    playBtn.style.display =
+      !futureRelease && needsTrailer && !hero.trailerKey ? "none" : "";
     playBtn.onclick = useTrailer
       ? () => openTrailer(hero.trailerKey)
+      : futureRelease
+      ? () => showToast(unavailableMessage(hero))
       : () => playContent(hero, resume?.season, resume?.episode);
   }
   document.getElementById("hero-info-btn").onclick = (e) =>
@@ -901,6 +918,25 @@ function syncDetailUnreleased(item, status) {
 }
 
 
+// TMDB's /similar endpoint only matches loose keywords; /recommendations is
+// the curated "more like this" list. Only fall back when it comes back empty.
+async function fetchRelated(item) {
+  const fallback = () =>
+    tmdb(`/${item.type}/${item.id}/similar`).catch(() => ({ results: [] }));
+  // Keep TMDB's ranking; only drop the low-signal tail when stronger options exist.
+  const prune = (data) => ({
+    ...(data || {}),
+    results: keepHighSignal(data?.results || []),
+  });
+  try {
+    const data = await tmdb(`/${item.type}/${item.id}/recommendations`);
+    return data && (data.results || []).length ? prune(data) : prune(await fallback());
+  } catch (_) {
+    return prune(await fallback());
+  }
+}
+
+
 async function openDetail(item, updateUrl = true, focusEl = null) {
   if (!item) return;
   const requestId = ++uiState.detailRequest;
@@ -985,12 +1021,13 @@ async function openDetail(item, updateUrl = true, focusEl = null) {
   ov.classList.add("active");
   document.body.style.overflow = "hidden";
   ov.scrollTop = 0;
+  document.querySelector(".detail-modal")?.scrollTo(0, 0);
 
   try {
     const [det, cred, sim, videos] = await Promise.all([
       tmdb(`/${item.type}/${item.id}`, DETAIL_EXTRA),
       tmdb(`/${item.type}/${item.id}/credits`),
-      tmdb(`/${item.type}/${item.id}/similar`),
+      fetchRelated(item),
       tmdb(`/${item.type}/${item.id}/videos`).catch(() => ({ results: [] })),
     ]);
     if (requestId !== uiState.detailRequest || appState.detailItem !== item)
@@ -1285,20 +1322,20 @@ async function fetchEps(tvId, sNum) {
                     <div class="ep-index">${ep.episode_number}</div>
                     <div class="ep-thumb" style="background-image:url(${escapeHtml(still)})">
                         <div class="ep-play-overlay"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg></div>
+                        ${
+                          pct > 0 && !isDone
+                            ? `<div class="ep-progress"><div style="width:${pct}%"></div></div>`
+                            : ""
+                        }
                     </div>
                     <div class="ep-info">
                         <div class="ep-info-top">
                             <span class="ep-name">${escapeHtml(ep.name) || "Episode " + ep.episode_number}</span>
-                            ${isDone ? '<span class="ep-done" aria-label="Watched">✓</span>' : isCurrent ? `<span class="ep-resume" title="Resume S${sNum}:E${ep.episode_number}">Resume S${sNum}:E${ep.episode_number}</span>` : ""}
+                            ${isDone ? '<span class="ep-done" aria-label="Watched">✓</span>' : isCurrent ? `<span class="ep-resume" title="Resume S${sNum}:E${ep.episode_number}">Resume</span>` : ""}
                             <span class="ep-len">${escapeHtml(rt)}</span>
                         </div>
                         <div class="ep-synopsis">${escapeHtml(ep.overview || "")}</div>
                     </div>
-                    ${
-                      pct > 0 && !isDone
-                        ? `<div class="ep-progress"><div style="width:${pct}%"></div></div>`
-                        : ""
-                    }
                 </div>`;
       })
       .join("");

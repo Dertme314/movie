@@ -174,7 +174,7 @@ img {
     top: 0;
     left: 0;
     right: 0;
-    z-index: 1100;
+    z-index: 1200;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -182,7 +182,7 @@ img {
     padding-left: max(var(--safe-left), 60px);
     padding-right: max(var(--safe-right), 60px);
     height: 68px;
-    background: linear-gradient(180deg, rgba(0, 0, 0, .85) 0%, rgba(0, 0, 0, .6) 50%, transparent 100%);
+    background: linear-gradient(180deg, rgba(0,0,0,.85) 0%, rgba(0,0,0,.45) 60%, transparent 100%);
     transition: background .4s ease, box-shadow .4s ease;
 }
 
@@ -441,7 +441,7 @@ img {
     border: 1px solid rgba(255, 255, 255, .08);
     border-radius: 8px;
     box-shadow: 0 12px 40px rgba(0, 0, 0, .65);
-    z-index: 200;
+    z-index: 1300;
     overflow: hidden;
 }
 
@@ -735,7 +735,7 @@ img {
     transform: translateY(-8px);
     pointer-events: none;
     transition: opacity .25s ease, transform .25s ease, visibility 0s 0.25s;
-    z-index: 200;
+    z-index: 1300;
     overflow: hidden;
 }
 
@@ -2510,12 +2510,13 @@ img {
 
 .ep-progress {
     position: absolute;
-    left: 8px;
-    right: 8px;
+    left: 0;
+    right: 0;
     bottom: 0;
-    height: 2px;
+    z-index: 3;
+    height: 3px;
     background: rgba(255, 255, 255, .1);
-    border-radius: 2px;
+    border-radius: 0;
     overflow: hidden;
 }
 
@@ -2636,11 +2637,12 @@ img {
 
 .similar-grid {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 10px;
 }
 
 .sim-card {
+    min-width: 0;
     background: #2a2a2a;
     border-radius: 6px;
     overflow: hidden;
@@ -2665,14 +2667,27 @@ img {
 }
 
 .sim-card-body {
+    min-width: 0;
+    overflow: hidden;
     padding: 10px 12px 14px;
 }
 
-.sim-card-head {
+.sim-card-head,
+.sim-card-meta {
     display: flex;
+    min-width: 0;
+    overflow: hidden;
     justify-content: space-between;
     align-items: center;
+    gap: 6px;
     margin-bottom: 6px;
+}
+
+.sim-card-head > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .sim-card-head .sim-match {
@@ -2693,12 +2708,17 @@ img {
 }
 
 .sim-card-title {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     font-size: .8rem;
     font-weight: 600;
     margin-bottom: 4px;
 }
 
 .sim-card-desc {
+    min-width: 0;
     font-size: .72rem;
     color: #808080;
     line-height: 1.4;
@@ -3110,6 +3130,13 @@ footer {
         height: calc(54px + var(--safe-top));
     }
 
+    /* A filter/backdrop filter makes fixed descendants anchor to the navbar
+       instead of the viewport, which breaks the dropdowns when scrolled. */
+    #navbar.solid {
+        backdrop-filter: none;
+        -webkit-backdrop-filter: none;
+    }
+
     .nav-right {
         gap: 8px;
     }
@@ -3142,30 +3169,34 @@ footer {
         display: none;
     }
 
-    .account-dropdown {
+    .account-dropdown,
+    .notification-dropdown,
+    .notif-dropdown {
         position: fixed;
-        top: auto;
-        bottom: calc(64px + var(--safe-bottom));
-        left: 0;
-        right: 0;
-        width: 100%;
-        max-width: 100%;
-        border-radius: 16px 16px 0 0;
-        padding-bottom: var(--safe-bottom);
-        transform: translateY(100%);
+        top: calc(56px + var(--safe-top));
+        right: max(var(--safe-right), 12px);
+        left: auto;
+        bottom: auto;
+        z-index: 1300;
     }
 
-    .account-dropdown::before {
+    .account-dropdown {
+        width: min(260px, calc(100vw - 24px));
+    }
+
+    .notification-dropdown,
+    .notif-dropdown {
+        width: min(340px, calc(100vw - 24px));
+    }
+
+    .account-dropdown::before,
+    .notification-dropdown::before {
         display: none;
-    }
-
-    .account-dropdown.open {
-        transform: translateY(0);
     }
 
     .mobile-dropdown {
         display: flex;
-        top: calc(54px + var(--safe-top));
+        top: calc(100px + var(--safe-top));
     }
 
     .mobile-dropdown-item {
@@ -3185,8 +3216,10 @@ footer {
     }
 
     .search-wrapper.open #search-input {
-        width: 150px;
-        padding: 6px 28px 6px 8px;
+        width: clamp(120px, 38vw, 165px);
+        height: 34px;
+        padding: 6px 28px 6px 10px;
+        font-size: .82rem;
     }
 
     .search-btn {
@@ -3197,7 +3230,7 @@ footer {
 
     .search-suggestions {
         position: fixed;
-        top: calc(54px + var(--safe-top));
+        top: calc(100px + var(--safe-top));
         left: 8px;
         right: 8px;
         width: auto;
@@ -3206,10 +3239,11 @@ footer {
     }
 
     #hero {
-        height: 65vh;
-        height: calc(var(--vh, 1vh) * 65);
-        height: 65dvh;
+        height: 62vh;
+        height: calc(var(--vh, 1vh) * 62);
+        height: 62dvh;
         min-height: 360px;
+        padding-bottom: 32px;
     }
 
     .hero-content {
@@ -3217,7 +3251,17 @@ footer {
         padding-left: max(var(--safe-left), 20px);
         padding-right: max(var(--safe-right), 20px);
         margin-bottom: 18%;
+        margin-left: auto;
+        margin-right: auto;
         max-width: 100%;
+        align-items: center;
+        text-align: center;
+    }
+
+    .hero-title-area {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
     }
 
     .hero-content-type {
@@ -3229,8 +3273,25 @@ footer {
     }
 
     .hero-logo {
-        max-width: 70vw;
-        max-height: 64px;
+        max-width: 75%;
+        max-height: 80px;
+        margin: 0 auto;
+        object-position: center;
+    }
+
+    .hero-metadata {
+        justify-content: center;
+    }
+
+    .hero-pick-label {
+        display: none;
+    }
+
+    .hero-actions {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 10px;
+        width: 100%;
     }
 
     .hero-overview {
@@ -3254,7 +3315,8 @@ footer {
     }
 
     #main-rows {
-        margin-top: -80px;
+        margin-top: -24px;
+        background: #141414;
     }
 
     .content-row,
@@ -3264,12 +3326,17 @@ footer {
         padding-right: max(var(--safe-right), 16px);  /* for ui */
     }
 
+    .content-row {
+        margin-bottom: 24px;
+    }
+
     .filter-dropdown {
         position: fixed;
         bottom: calc(64px + var(--safe-bottom));
         top: auto;
         left: 0;
         right: 0;
+        z-index: 1250;
         width: 100%;
         transform: translateY(100%);
         border-radius: 16px 16px 0 0;
@@ -3315,18 +3382,6 @@ footer {
         -webkit-overflow-scrolling: touch;
     }
 
-    .detail-overlay {
-        padding: 0;
-    }
-
-    .detail-modal {
-        width: 100%;
-        max-width: 100%;
-        border-radius: 0;
-        min-height: 100vh;
-        min-height: 100dvh;
-    }
-
     .detail-body {
         padding: 16px 16px 24px;
         padding-bottom: calc(24px + var(--safe-bottom));
@@ -3364,7 +3419,7 @@ footer {
     }
 
     .similar-grid {
-        grid-template-columns: repeat(2, 1fr);
+        grid-template-columns: repeat(2, minmax(0, 1fr));
     }
 
     .ep-card {
@@ -3414,7 +3469,7 @@ footer {
     }
 
     .page-section {
-        padding-top: calc(80px + var(--safe-top));
+        padding-top: calc(74px + var(--safe-top));
     }
 
     .account-item {
@@ -3434,13 +3489,22 @@ footer {
     }
 
     .detail-overlay {
+        padding: 0;
         align-items: flex-end;
+        overflow: hidden;
     }
 
     .detail-modal {
+        width: 100%;
+        max-width: 100%;
         min-height: auto;
         max-height: 92vh;
+        max-height: 92dvh;
         border-radius: 16px 16px 0 0;
+        overflow-y: auto;
+        overflow-x: hidden;
+        -webkit-overflow-scrolling: touch;
+        overscroll-behavior: contain;
         transform: translateY(100%);
     }
 
@@ -3469,13 +3533,13 @@ footer {
     }
 
     .hero-logo {
-        max-width: 60vw;
-        max-height: 52px;
-        margin-bottom: 8px;
+        max-width: 75%;
+        max-height: 80px;
+        margin: 0 auto 8px;
     }
 
     .hero-content {
-        margin-bottom: 24%;
+        margin-bottom: 16%;
     }
 
     .hero-overview {
@@ -3497,10 +3561,6 @@ footer {
         width: 100%;
     }
 
-    .search-wrapper.open #search-input {
-        width: calc(100vw - 220px);
-    }
-
     .detail-hero-logo {
         max-width: 70vw;
         max-height: 58px;
@@ -3512,7 +3572,7 @@ footer {
     }
 
     .similar-grid {
-        grid-template-columns: 1fr;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
     }
 
     .ep-card {

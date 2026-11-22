@@ -421,6 +421,39 @@ function parseReleaseDate(value) {
 }
 
 
+// new Date("2026") is Jan 1 2026, so a bare future year silently looks like an
+// old catalog title. Only completed years count as released on their own.
+function releasedByDate(value) {
+  const raw = String(value || "").trim();
+  if (!raw) return null;
+  if (/^\d{4}$/.test(raw)) return Number(raw) < new Date().getFullYear();
+  const d = parseReleaseDate(raw);
+  return d ? d.getTime() <= Date.now() : null;
+}
+
+
+// Returns true / false / null (null = no usable date, so status rules decide).
+function releaseStatus(item, detail) {
+  return releasedByDate(
+    detail?.release_date ||
+      detail?.first_air_date ||
+      item?.releaseDate ||
+      item?.release_date ||
+      item?.first_air_date ||
+      item?.date,
+  );
+}
+
+
+// Permissive for unknown dates (older catalog entries often omit one), strict
+// for anything we can prove is still in the future.
+function isReleased(item, detail) {
+  if (!item) return false;
+  if (UNRELEASED_STATUSES.includes(item.releaseStatus)) return false;
+  return releaseStatus(item, detail) !== false;
+}
+
+
 function isRecent(dateStr, days = 14) {
   const date = parseReleaseDate(dateStr);
   if (!date) return false;
@@ -432,13 +465,17 @@ function isRecent(dateStr, days = 14) {
 function isUnreleased(item) {
   if (!item) return false;
   if (UNRELEASED_STATUSES.includes(item.releaseStatus)) return true;
-  const date = parseReleaseDate(item.date);
-  return Boolean(date && date.getTime() > Date.now());
+  return releaseStatus(item) === false;
 }
 
 
 function releaseLabel(item) {
-  const date = parseReleaseDate(item?.date);
+  const raw = item?.releaseDate || item?.date;
+  if (/^\d{4}$/.test(String(raw || "").trim())) {
+    const year = Number(raw);
+    return year > new Date().getFullYear() ? String(year) : "";
+  }
+  const date = parseReleaseDate(raw);
   if (!date || date.getTime() <= Date.now()) return "";
   return date.toLocaleDateString(undefined, {
     month: "short",
@@ -570,8 +607,10 @@ function norm(item, fallback) {
     releaseStatus: item.status || item.release_status || "",
     desc: item.overview || "",
     rating: item.vote_average ? item.vote_average.toFixed(1) : null,
+    vote: Number(item.vote_average) || 0,
     year: (item.release_date || item.first_air_date || "").slice(0, 4) || null,
     date: item.release_date || item.first_air_date || "",
+    releaseDate: (item.release_date || item.first_air_date || "").trim(),
     genreIds: item.genre_ids || [],
     popularity: item.popularity || 0,
     voteCount: Number(item.vote_count) || 0,
@@ -627,6 +666,12 @@ function buildFilterMenu() {
       box.classList.remove("open");
       const fb = document.getElementById("filter-btn");
       if (fb) fb.classList.remove("open");
+      const mobileBtn = document.getElementById("mobile-filter-btn");
+      if (mobileBtn) {
+        mobileBtn.classList.remove("active");
+        mobileBtn.setAttribute("aria-expanded", "false");
+      }
+      window.scrollTo({ top: 0, behavior: "smooth" });
     };
   });
 }
@@ -697,30 +742,62 @@ function invalidateTasteProfile() {
 }
 
 
+function voteCountOf(item) {
+  return Number(item?.voteCount ?? item?.vote_count) || 0;
+}
+
+
+// Recommendations are already ranked by TMDB. Only prune the low-signal tail
+// when enough better-voted titles exist to fill a row.
+function keepHighSignal(items) {
+  const list = (items || []).filter(Boolean);
+  const strong = list.filter((i) => voteCountOf(i) >= 20);
+  return strong.length >= 3 || strong.length >= Math.ceil(list.length / 2)
+    ? strong
+    : list;
+}
+
+
+async function recommendationResults(seed, path) {
+  try {
+    const data = await tmdb(`/${seed.type}/${seed.id}/${path}`);
+    return data?.results || [];
+  } catch (_) {
+    return [];
+  }
+}
+
+
 async function fetchTasteCandidates() {
   const taste = getTasteProfile();
   if (!taste.hasTaste || !taste.topGenres.length) return [];
   if (tasteState.candidatesCache) return tasteState.candidatesCache;
 
-  const types = taste.topTypes.length ? taste.topTypes : ["movie", "tv"];
+  const seeds = [
+    ...getLikes().filter((i) => i.ratingChoice !== "dislike"),
+    ...readJsonArray("vk_hist"),
+  ]
+    .filter((i) => i && i.id != null && i.type)
+    .slice(0, 5);
+
   const batches = await Promise.all(
-    types.map((type) =>
-      tmdb(`/discover/${type}`, {
-        with_genres: taste.topGenres.join("|"),
-        sort_by: "popularity.desc",
-        "vote_count.gte": 50,
-      }).then((data) =>
-        (data.results || [])
-          .map((result) => norm(result, type))
-          .filter(Boolean),
-      ),
-    ),
+    seeds.map(async (seed) => {
+      const recommended = await recommendationResults(seed, "recommendations");
+      const list = recommended.length
+        ? recommended
+        : await recommendationResults(seed, "similar");
+      return keepHighSignal(list)
+        .map((r) => norm(r, seed.type))
+        .filter(Boolean);
+    }),
   );
 
   const seen = new Set();
   tasteState.candidatesCache = batches.flat().filter((item) => {
     const key = `${item.type}:${item.id}`;
     if (taste.seenIds.has(key) || seen.has(key) || !item.poster) return false;
+    if (isUnreleased(item)) return false;
+    if (!item.genreIds.some((id) => taste.topGenres.includes(id))) return false;
     seen.add(key);
     return true;
   });
@@ -776,28 +853,47 @@ function getTasteProfile() {
 
 function computeMatch(item) {
   const taste = getTasteProfile();
-  if (!taste.hasTaste || !(item.genreIds || []).length) return null;
+  const genres = item?.genreIds || [];
+  if (!taste.hasTaste || !genres.length) return null;
 
-  let contribution = 0;
+  let positive = 0;
+  let negative = 0;
   let positiveHits = 0;
-  let negativeHits = 0;
-
-  item.genreIds.forEach((id) => {
+  genres.forEach((id) => {
     const score = taste.genreScores.get(id) || 0;
-    contribution += score;
-    if (score > 0) positiveHits += 1;
-    if (score < 0) negativeHits += Math.abs(score);
+    if (score > 0) {
+      positive += score;
+      positiveHits += 1;
+    } else {
+      negative += Math.abs(score);
+    }
   });
-
-  // Only give a personalized match when this title touches at least one positive taste tag.
+  // Only give a personalized match when a positive taste tag is touched.
   if (!positiveHits) return null;
 
-  const typeBonus = taste.topTypes.includes(item.type) ? 8 : 0;
-  const ratingAdjustment = item.rating ? (Number(item.rating) - 6) * 2 : 0;
-  const score = Math.round(
-    42 + contribution * 10 + positiveHits * 6 + typeBonus + ratingAdjustment - negativeHits * 12,
-  );
-  return Math.max(5, Math.min(99, score));
+  const votes = Number(item.voteCount) || 0;
+  const vote = Number(item.vote ?? item.rating) || 0;
+  // Dividing by at least two stops a single-genre title from scoring a perfect
+  // genre match off one tag, and coverage keeps one-tag titles out of the 90s.
+  const overlap =
+    Math.min(1, positive / Math.max(genres.length, 2) / 3) *
+    Math.min(1, genres.length / 2);
+  const quality = Math.min(1, Math.max(0, (vote - 2.5) / 5.5));
+  const confidence = Math.min(1, Math.log10(1 + votes) / 4);
+  const typeBonus = taste.topTypes.includes(item.type) ? 2 : 0;
+  const premium = vote >= 7.5 && genres.length >= 2 && overlap >= 0.8 ? 5 : 0;
+
+  const raw =
+    42 +
+    overlap * 18 +
+    quality * 25 +
+    confidence * 4 +
+    typeBonus +
+    premium -
+    negative * 6;
+  const numericId = Number(item.id);
+  const offset = Number.isFinite(numericId) ? (numericId % 5) - 2 : 0;
+  return Math.max(5, Math.min(98, Math.round(raw) + offset));
 }
 
 

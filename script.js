@@ -1,4 +1,6 @@
 /* script.js — boot, router, listeners, utility modals */
+const APP_VERSION = "v1.1.2";
+
 function parseHash(hashStr) {
   if (!hashStr) return { mode: "page", page: "home" };
 
@@ -332,8 +334,36 @@ async function loadPlayerFromUrl(type, id, season, episode) {
 // Fetch phase: safe to run concurrently with loadGenres() because nothing is
 // rendered here. Rendering happens only after both are ready.
 
+// One place owns the open state so the desktop Filter link, the Browse menu,
+// and the mobile Genres tab can never disagree.
+function setFilterDropdown(open) {
+  const drop = document.getElementById("filter-dropdown");
+  if (drop) drop.classList.toggle("open", open);
+  const desktopBtn = document.getElementById("filter-btn");
+  if (desktopBtn) desktopBtn.classList.toggle("open", open);
+  const mobileBtn = document.getElementById("mobile-filter-btn");
+  if (mobileBtn) {
+    mobileBtn.classList.toggle("active", open);
+    mobileBtn.setAttribute("aria-expanded", String(open));
+  }
+}
+
+
+function closeFilterDropdown() {
+  setFilterDropdown(false);
+}
+
+
 function navTo(page, updateUrl = true, refreshHero = true) {
   appState.page = page;
+
+  // Switching pages must never leave the detail modal open or the body locked.
+  const detailOverlay = document.getElementById("detail-overlay");
+  if (detailOverlay && detailOverlay.classList.contains("active"))
+    closeDetail(false);
+  closeFilterDropdown();
+  syncBodyScrollLock();
+
   if (updateUrl) {
     if (page === "home") {
       history.pushState(
@@ -352,7 +382,7 @@ function navTo(page, updateUrl = true, refreshHero = true) {
     .querySelectorAll(".mobile-dropdown-item")
     .forEach((el) => el.classList.toggle("active", el.dataset.page === page));
   document
-    .querySelectorAll(".bottom-nav-item")
+    .querySelectorAll("#mobile-bottom-nav .mobile-nav-item[data-page]")
     .forEach((el) => el.classList.toggle("active", el.dataset.page === page));
 
   if (page === "home") resetSearchState();
@@ -429,9 +459,9 @@ function wireListeners() {
     () => {
       if (!scrollTicking) {
         requestAnimationFrame(() => {
-          document
-            .getElementById("navbar")
-            .classList.toggle("solid", window.scrollY > 10);
+          const navbar = document.getElementById("navbar");
+          navbar.classList.toggle("solid", window.scrollY > 10);
+          navbar.classList.toggle("scrolled", window.scrollY > 10);
           const topBtn = document.getElementById("to-top");
           if (topBtn) topBtn.classList.toggle("show", window.scrollY > 600);
           scrollTicking = false;
@@ -451,16 +481,15 @@ function wireListeners() {
       if (el.dataset.page === "filter") {
         e.stopPropagation();
         document.getElementById("mobile-dropdown").classList.remove("open");
-        document.getElementById("filter-dropdown").classList.toggle("open");
-        const fb = document.getElementById("filter-btn");
-        if (fb) fb.classList.toggle("open");
+        const drop = document.getElementById("filter-dropdown");
+        setFilterDropdown(!drop.classList.contains("open"));
         return;
       }
       navTo(el.dataset.page);
     };
     makeInteractive(el);
   });
-  document.querySelectorAll(".bottom-nav-item").forEach((el) => {
+  document.querySelectorAll("#mobile-bottom-nav .mobile-nav-item[data-page]").forEach((el) => {
     el.onclick = () => navTo(el.dataset.page);
     makeInteractive(el);
   });
@@ -565,18 +594,17 @@ function wireListeners() {
   if (filterBtn) {
     filterBtn.onclick = (e) => {
       e.stopPropagation();
-      filterDrop.classList.toggle("open");
-      filterBtn.classList.toggle("open");
+      setFilterDropdown(!filterDrop.classList.contains("open"));
     };
   }
 
-  const mobileFilterTrigger = document.getElementById("mobile-filter-trigger");
-  if (mobileFilterTrigger) {
-    mobileFilterTrigger.onclick = (e) => {
+  const mobileFilterBtn = document.getElementById("mobile-filter-btn");
+  if (mobileFilterBtn) {
+    mobileFilterBtn.onclick = (e) => {
       e.stopPropagation();
-      filterDrop.classList.toggle("open");
-      if (filterBtn) filterBtn.classList.toggle("open");
+      setFilterDropdown(!filterDrop.classList.contains("open"));
     };
+    makeInteractive(mobileFilterBtn);
   }
 
   const sw = document.getElementById("search-wrapper"),
@@ -872,14 +900,14 @@ function wireListeners() {
     const searchWrap = document.getElementById("search-wrapper");
     if (searchWrap && !searchWrap.contains(e.target)) hideSuggestions();
 
+    const mobileFilterBtn = document.getElementById("mobile-filter-btn");
     if (
       filterDrop.classList.contains("open") &&
       !filterDrop.contains(e.target) &&
-      !filterBtn.contains(e.target) &&
-      (!mobileFilterTrigger || !mobileFilterTrigger.contains(e.target))
+      (!filterBtn || !filterBtn.contains(e.target)) &&
+      (!mobileFilterBtn || !mobileFilterBtn.contains(e.target))
     ) {
-      filterDrop.classList.remove("open");
-      if (filterBtn) filterBtn.classList.remove("open");
+      closeFilterDropdown();
     }
 
     const dd = document.getElementById("mobile-dropdown");
@@ -951,7 +979,7 @@ function settingsConfirm(btn, action) {
 
 
 function wireNotifActions() {
-  const VERS = "v1.1.1";
+  const VERS = APP_VERSION;
   const btn = document.getElementById("notif-btn");
   const drop = document.getElementById("notification-dropdown");
   const dot = document.getElementById("notif-dot");
@@ -1034,7 +1062,7 @@ function wireSettingsActions() {
     const dd = document.getElementById("account-dropdown");
     dd.classList.remove("open");
     document.getElementById("nav-avatar").classList.remove("open");
-    showToast("Dert v1.1.1  movie streaming powered by TMDB, VidLink, Vidy & VidSrc");
+    showToast(`Dert ${APP_VERSION}  movie streaming powered by TMDB, VidLink, Vidy & VidSrc`);
   };
 
   document.getElementById("settings-sync").onclick = (e) => {
