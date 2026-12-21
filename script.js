@@ -1,5 +1,16 @@
 /* script.js - boot, router, listeners, utility modals */
-const APP_VERSION = "v1.1.2";
+const APP_VERSION = "v1.1.3";
+const OLD_SITE_HOST = "dert-movie.vercel.app";
+const NEW_SITE_HOST = "watch.dertjustwhy.ca";
+const NEW_SITE_URL = "https://watch.dertjustwhy.ca";
+const MIGRATE_MARKER = "dert-migrate:1:";
+const MIGRATE_PREVIEW = new URLSearchParams(location.search).has("migrate");
+const MIGRATE_SEEN_KEY = "vk_migrate_seen";
+const MIGRATE_DONE_KEY = "vk_migrate_done";
+// After this date the old site redirects to the new one automatically.
+const MIGRATE_DEADLINE = Date.UTC(2027, 0, 20);
+let migrateLocked = false;
+let migrateTimer = null;
 
 function parseHash(hashStr) {
   if (!hashStr) return { mode: "page", page: "home" };
@@ -134,6 +145,7 @@ function closeTopmostModal() {
   const layers = [
     ["trailer-overlay", closeTrailer],
     ["legal-overlay", closeLegalModal],
+    ["migrate-overlay", closeMigrateModal],
     ["sync-overlay", closeSyncModal],
     ["player-overlay", closePlayer],
     ["detail-overlay", closeDetail],
@@ -233,7 +245,9 @@ async function retryBoot() {
 
 
 document.addEventListener("DOMContentLoaded", async () => {
+  if (redirectOldSiteIfExpired()) return;
   wireListeners();
+  autoImportFromWindowName();
   syncMyListCount();
   setPageTitle();
   const route = parseHash(window.location.hash);
@@ -966,6 +980,7 @@ function wireListeners() {
   }
 
   wireNotifActions();
+  wireMigrationNotice();
   wireSettingsActions();
 
   document.addEventListener("click", (e) => {
@@ -1082,6 +1097,206 @@ function wireNotifActions() {
 }
 
 
+function openMigrateModal(lock = true) {
+  const ov = document.getElementById("migrate-overlay");
+  if (!ov) return;
+  const status = document.getElementById("migrate-status");
+  if (status) {
+    status.textContent = "";
+    status.className = "sync-status";
+  }
+  const moveBtn = document.getElementById("migrate-move");
+  if (moveBtn) {
+    moveBtn.disabled = false;
+    moveBtn.textContent = "Move my data";
+  }
+  ov.classList.add("active");
+  document.body.style.overflow = "hidden";
+  if (lock) {
+    ov.classList.remove("migrate-unlocked");
+    runMigrateLock();
+  } else {
+    unlockMigrate();
+  }
+}
+
+
+function unlockMigrate() {
+  if (migrateTimer) {
+    clearInterval(migrateTimer);
+    migrateTimer = null;
+  }
+  migrateLocked = false;
+  const ov = document.getElementById("migrate-overlay");
+  if (ov) ov.classList.add("migrate-unlocked");
+  const btn = document.getElementById("migrate-not-now");
+  const closeBtn = document.getElementById("migrate-close");
+  const bar = document.getElementById("migrate-progress-fill");
+  if (btn) {
+    btn.disabled = false;
+    btn.textContent = "Not now";
+  }
+  if (closeBtn) closeBtn.disabled = false;
+  if (bar) bar.style.width = "0%";
+}
+
+
+function runMigrateLock() {
+  const btn = document.getElementById("migrate-not-now");
+  const closeBtn = document.getElementById("migrate-close");
+  const bar = document.getElementById("migrate-progress-fill");
+  if (!btn) return;
+  migrateLocked = true;
+  btn.disabled = true;
+  if (closeBtn) closeBtn.disabled = true;
+  btn.textContent = "Not now (5)";
+  if (bar) bar.style.width = "100%";
+  if (migrateTimer) clearInterval(migrateTimer);
+  let remaining = 5;
+  migrateTimer = setInterval(() => {
+    remaining--;
+    if (remaining <= 0) {
+      unlockMigrate();
+      return;
+    }
+    btn.textContent = `Not now (${remaining})`;
+    if (bar) bar.style.width = `${remaining * 20}%`;
+  }, 1000);
+}
+
+
+function closeMigrateModal() {
+  const ov = document.getElementById("migrate-overlay");
+  if (!ov || migrateLocked) return;
+  safeStorageSet(MIGRATE_SEEN_KEY, "1");
+  ov.classList.remove("active");
+  syncBodyScrollLock();
+}
+
+
+function applyImportedPlayerSource(source) {
+  if (!source || !PROVIDERS[source]) return;
+  playerState.source = source;
+  const label = `Player: ${providerLabel()}`;
+  ["player-source-text", "player-quick-source-text"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = label;
+  });
+}
+
+
+function sanitizeMigrationData(data) {
+  const clean = {};
+  Object.entries(data).forEach(([key, value]) => {
+    if (isValidSyncData({ v: 1, t: 1, d: { [key]: value } })) {
+      clean[key] = value;
+    }
+  });
+  return clean;
+}
+
+
+function redirectOldSiteIfExpired() {
+  if (location.hostname !== OLD_SITE_HOST || MIGRATE_PREVIEW) return false;
+  if (Date.now() < MIGRATE_DEADLINE) return false;
+  if (safeStorageGet(MIGRATE_DONE_KEY) !== "1") {
+    const data = sanitizeMigrationData(getSyncData());
+    if (Object.keys(data).length > 0) {
+      window.name =
+        MIGRATE_MARKER + JSON.stringify({ v: 1, t: Date.now(), d: data });
+    }
+  }
+  const rest = location.pathname + location.search + location.hash;
+  location.replace(`${NEW_SITE_URL}${rest}`);
+  return true;
+}
+
+
+function startMigrationTransfer(btn) {
+  const status = document.getElementById("migrate-status");
+  const data = sanitizeMigrationData(getSyncData());
+  if (Object.keys(data).length === 0) {
+    status.textContent = "No saved data found on this browser.";
+    status.className = "sync-status error";
+    return;
+  }
+  safeStorageSet(MIGRATE_SEEN_KEY, "1");
+  safeStorageSet(MIGRATE_DONE_KEY, "1");
+  window.name =
+    MIGRATE_MARKER + JSON.stringify({ v: 1, t: Date.now(), d: data });
+  location.href = `${NEW_SITE_URL}/`;
+}
+
+
+function autoImportFromWindowName() {
+  if (location.hostname !== NEW_SITE_HOST && !IS_LOCAL) return;
+  const carried = window.name || "";
+  if (!carried.startsWith(MIGRATE_MARKER)) return;
+  window.name = "";
+  try {
+    const parsed = JSON.parse(carried.slice(MIGRATE_MARKER.length));
+    if (!isValidSyncData(parsed)) throw new Error("Invalid sync data");
+    const entries = Object.entries(parsed.d);
+    entries.forEach(([key, value]) => {
+      safeStorageSet(key, JSON.stringify(value));
+    });
+    if (parsed.d.vk_mylist !== undefined) appState.myListCache = null;
+    applyImportedPlayerSource(parsed.d.vk_player);
+    invalidateTasteProfile();
+    syncMyListCount();
+    setTimeout(
+      () => showToast("Your data was moved over from the old site"),
+      800,
+    );
+  } catch (e) {
+    setTimeout(
+      () =>
+        showToast("Could not move your data over. Use Sync Data to try again."),
+      800,
+    );
+  }
+}
+
+
+function wireMigrationNotice() {
+  const overlay = document.getElementById("migrate-overlay");
+  if (!overlay) return;
+  const moveBtn = document.getElementById("migrate-move");
+  const dismiss = () => {
+    if (migrateLocked) return;
+    safeStorageSet(MIGRATE_SEEN_KEY, "1");
+    closeMigrateModal();
+  };
+  document.getElementById("migrate-close").onclick = dismiss;
+  document.getElementById("migrate-not-now").onclick = dismiss;
+  overlay.onclick = (e) => {
+    if (e.target === e.currentTarget) dismiss();
+  };
+  moveBtn.onclick = () => startMigrationTransfer(moveBtn);
+
+  const canPreview = MIGRATE_PREVIEW && location.hostname !== NEW_SITE_HOST;
+  if (location.hostname !== OLD_SITE_HOST && !IS_LOCAL && !canPreview) return;
+  if (!MIGRATE_PREVIEW && safeStorageGet(MIGRATE_DONE_KEY) === "1") return;
+  const showNotice = () => {
+    if (!MIGRATE_PREVIEW && safeStorageGet(MIGRATE_DONE_KEY) === "1") return;
+    const busy = [
+      "sync-overlay",
+      "legal-overlay",
+      "trailer-overlay",
+      "player-overlay",
+      "detail-overlay",
+    ].some((id) =>
+      document.getElementById(id)?.classList.contains("active"),
+    );
+    if (busy || overlay.classList.contains("active")) {
+      setTimeout(showNotice, 5000);
+      return;
+    }
+    const seen = safeStorageGet(MIGRATE_SEEN_KEY) === "1";
+    openMigrateModal(!seen || MIGRATE_PREVIEW);
+  };
+  setTimeout(showNotice, 0);
+}
 function wireSettingsActions() {
   const discordLink = document.getElementById("feedback-discord");
   if (discordLink) {
@@ -1107,7 +1322,7 @@ function wireSettingsActions() {
     e.stopPropagation();
     settingsConfirm(e.currentTarget, () => {
       safeStorageKeys()
-        .filter((k) => k.startsWith("vk_p_"))
+        .filter((k) => /^vk_p_(movie|tv)_\d+/.test(k))
         .forEach((k) => safeStorageRemove(k));
       showToast("All progress reset");
     });
@@ -1171,6 +1386,7 @@ function syncBodyScrollLock() {
     "player-overlay",
     "trailer-overlay",
     "legal-overlay",
+    "migrate-overlay",
     "sync-overlay",
   ].some((id) => {
     const el = document.getElementById(id);
@@ -1313,9 +1529,14 @@ function switchSyncTab(tab) {
 
 function getSyncData() {
   const data = {};
-  const prefixes = ["vk_hist", "vk_mylist", "vk_likes", "vk_p_"];
+  const prefixes = ["vk_hist", "vk_mylist", "vk_likes"];
   for (const key of safeStorageKeys()) {
-    if (prefixes.some((p) => key.startsWith(p))) {
+    const isProgress = /^vk_p_(movie|tv)_\d+/.test(key);
+    if (
+      prefixes.some((p) => key.startsWith(p)) ||
+      key === "vk_player" ||
+      isProgress
+    ) {
       try {
         data[key] = JSON.parse(safeStorageGet(key));
       } catch (_) {
@@ -1339,7 +1560,7 @@ async function generateSyncCode() {
     return;
   }
 
-  const data = getSyncData();
+  const data = sanitizeMigrationData(getSyncData());
   const keys = Object.keys(data);
   if (keys.length === 0) {
     status.textContent = "No data to export";
@@ -1461,6 +1682,7 @@ async function importSyncCode() {
       safeStorageSet(key, JSON.stringify(value));
     });
     if (parsed.d.vk_mylist !== undefined) appState.myListCache = null;
+    applyImportedPlayerSource(parsed.d.vk_player);
 
     status.textContent =
       `Synced ${entries.length} item${entries.length > 1 ? "s" : ""} successfully!`;

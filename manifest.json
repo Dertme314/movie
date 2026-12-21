@@ -19,7 +19,7 @@
       "purpose": "any"
     },
     {
-      "src": "https://dert-movie.vercel.app/favicon.svg",
+      "src": "favicon.svg",
       "sizes": "512x512",
       "type": "image/svg+xml",
       "purpose": "any"

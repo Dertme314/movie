@@ -1247,6 +1247,11 @@ function isValidSyncData(parsed) {
         value.length <= 100 &&
         value.every(isSyncMediaItem)
       );
+    if (key === "vk_player")
+      return (
+        typeof value === "string" &&
+        Object.prototype.hasOwnProperty.call(PROVIDERS, value)
+      );
     if (key.startsWith("vk_p_")) {
       progressCount++;
       return progressCount <= 5000 && isSyncProgress(key, value);

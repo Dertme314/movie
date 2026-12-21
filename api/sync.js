@@ -116,7 +116,7 @@ async function allowRequest(req, redis, action, limit, windowSeconds) {
       : [];
   const address =
     forwardedAddresses.length > 0
-      ? forwardedAddresses[forwardedAddresses.length - 1].trim()
+      ? forwardedAddresses[0].trim()
       : (req.socket && req.socket.remoteAddress) || "unknown";
   const addressHash = createHash("sha256")
     .update(address)
