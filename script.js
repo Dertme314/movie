@@ -1,16 +1,20 @@
 /* script.js - boot, router, listeners, utility modals */
-const APP_VERSION = "v1.1.3";
+const APP_VERSION = "v1.1.4";
 const OLD_SITE_HOST = "dert-movie.vercel.app";
 const NEW_SITE_HOST = "watch.dertjustwhy.ca";
 const NEW_SITE_URL = "https://watch.dertjustwhy.ca";
-const MIGRATE_MARKER = "dert-migrate:1:";
 const MIGRATE_PREVIEW = new URLSearchParams(location.search).has("migrate");
 const MIGRATE_SEEN_KEY = "vk_migrate_seen";
-const MIGRATE_DONE_KEY = "vk_migrate_done";
+const MIGRATE_DONE_KEY = "vk_migrate_done_v2";
+const MIGRATE_READY_TYPE = "dert-migrate-ready";
+const MIGRATE_DATA_TYPE = "dert-migrate-data";
+const MIGRATE_RESULT_TYPE = "dert-migrate-result";
+const MIGRATE_NAVIGATE_TYPE = "dert-migrate-navigate";
 // After this date the old site redirects to the new one automatically.
 const MIGRATE_DEADLINE = Date.UTC(2027, 0, 20);
 let migrateLocked = false;
 let migrateTimer = null;
+let migrateTransfer = null;
 
 function parseHash(hashStr) {
   if (!hashStr) return { mode: "page", page: "home" };
@@ -247,7 +251,7 @@ async function retryBoot() {
 document.addEventListener("DOMContentLoaded", async () => {
   if (redirectOldSiteIfExpired()) return;
   wireListeners();
-  autoImportFromWindowName();
+  consumeMigratedFlag();
   syncMyListCount();
   setPageTitle();
   const route = parseHash(window.location.hash);
@@ -1174,6 +1178,19 @@ function closeMigrateModal() {
 }
 
 
+function finishImportedData(parsed) {
+  const entries = Object.entries(parsed.d);
+  entries.forEach(([key, value]) => {
+    safeStorageSet(
+      key,
+      key === "vk_player" ? String(value) : JSON.stringify(value),
+    );
+  });
+  if (parsed.d.vk_mylist !== undefined) appState.myListCache = null;
+  invalidateTasteProfile();
+}
+
+
 function applyImportedPlayerSource(source) {
   if (!source || !PROVIDERS[source]) return;
   playerState.source = source;
@@ -1199,62 +1216,162 @@ function sanitizeMigrationData(data) {
 function redirectOldSiteIfExpired() {
   if (location.hostname !== OLD_SITE_HOST || MIGRATE_PREVIEW) return false;
   if (Date.now() < MIGRATE_DEADLINE) return false;
-  if (safeStorageGet(MIGRATE_DONE_KEY) !== "1") {
-    const data = sanitizeMigrationData(getSyncData());
-    if (Object.keys(data).length > 0) {
-      window.name =
-        MIGRATE_MARKER + JSON.stringify({ v: 1, t: Date.now(), d: data });
-    }
-  }
   const rest = location.pathname + location.search + location.hash;
   location.replace(`${NEW_SITE_URL}${rest}`);
   return true;
 }
 
 
-function startMigrationTransfer(btn) {
-  const status = document.getElementById("migrate-status");
-  const data = sanitizeMigrationData(getSyncData());
-  if (Object.keys(data).length === 0) {
-    status.textContent = "No saved data found on this browser.";
-    status.className = "sync-status error";
-    return;
-  }
-  safeStorageSet(MIGRATE_SEEN_KEY, "1");
-  safeStorageSet(MIGRATE_DONE_KEY, "1");
-  window.name =
-    MIGRATE_MARKER + JSON.stringify({ v: 1, t: Date.now(), d: data });
-  location.href = `${NEW_SITE_URL}/`;
+function consumeMigratedFlag() {
+  const isNewSite = location.hostname === NEW_SITE_HOST || IS_LOCAL;
+  if (!isNewSite) return;
+  const params = new URLSearchParams(location.search);
+  if (!params.has("migrated")) return;
+  params.delete("migrated");
+  const query = params.toString();
+  history.replaceState(
+    null,
+    "",
+    location.pathname + (query ? `?${query}` : "") + location.hash,
+  );
+  setTimeout(
+    () => showToast("Your data was moved over from the old site"),
+    800,
+  );
 }
 
 
-function autoImportFromWindowName() {
-  if (location.hostname !== NEW_SITE_HOST && !IS_LOCAL) return;
-  const carried = window.name || "";
-  if (!carried.startsWith(MIGRATE_MARKER)) return;
-  window.name = "";
-  try {
-    const parsed = JSON.parse(carried.slice(MIGRATE_MARKER.length));
-    if (!isValidSyncData(parsed)) throw new Error("Invalid sync data");
-    const entries = Object.entries(parsed.d);
-    entries.forEach(([key, value]) => {
-      safeStorageSet(key, JSON.stringify(value));
-    });
-    if (parsed.d.vk_mylist !== undefined) appState.myListCache = null;
-    applyImportedPlayerSource(parsed.d.vk_player);
-    invalidateTasteProfile();
-    syncMyListCount();
-    setTimeout(
-      () => showToast("Your data was moved over from the old site"),
-      800,
-    );
-  } catch (e) {
-    setTimeout(
-      () =>
-        showToast("Could not move your data over. Use Sync Data to try again."),
-      800,
-    );
+function setMigrateStatus(message, isError = false) {
+  const status = document.getElementById("migrate-status");
+  if (!status) return;
+  status.textContent = message;
+  status.className = isError ? "sync-status error" : "sync-status";
+}
+
+
+function clearMigrationWatch() {
+  if (!migrateTransfer) return;
+  if (migrateTransfer.timer) {
+    clearTimeout(migrateTransfer.timer);
+    migrateTransfer.timer = null;
   }
+  if (migrateTransfer.closedTimer) {
+    clearInterval(migrateTransfer.closedTimer);
+    migrateTransfer.closedTimer = null;
+  }
+}
+
+
+function resetMigrateButton() {
+  const btn = document.getElementById("migrate-move");
+  if (!btn) return;
+  btn.disabled = false;
+  btn.textContent = "Move my data";
+}
+
+
+function failMigrationTransfer(message) {
+  if (!migrateTransfer) return;
+  const target = migrateTransfer.target;
+  clearMigrationWatch();
+  migrateTransfer = null;
+  try {
+    if (target && !target.closed) target.close();
+  } catch (_) {}
+  setMigrateStatus(message, true);
+  resetMigrateButton();
+}
+
+
+function startMigrationTransfer(btn) {
+  if (migrateTransfer) return;
+  const data = sanitizeMigrationData(getSyncData());
+  if (Object.keys(data).length === 0) {
+    setMigrateStatus("No saved data found on this browser.", true);
+    return;
+  }
+
+  const width = 440;
+  const height = 560;
+  const left = Math.max(
+    0,
+    Math.round((window.screenX || 0) + (window.outerWidth - width) / 2),
+  );
+  const top = Math.max(
+    0,
+    Math.round((window.screenY || 0) + (window.outerHeight - height) / 2),
+  );
+  const receiverUrl = `${NEW_SITE_URL}/migrate-receiver.html`;
+  const target = window.open(
+    receiverUrl,
+    "dert-migrate",
+    `popup=yes,width=${width},height=${height},left=${left},top=${top}`,
+  );
+  if (!target) {
+    setMigrateStatus(
+      "Popup was blocked. Allow popups for this site and try again.",
+      true,
+    );
+    return;
+  }
+
+  const receiverOrigin = new URL(NEW_SITE_URL).origin;
+  migrateTransfer = {
+    target,
+    receiverOrigin,
+    payload: { v: 1, t: Date.now(), d: data },
+    sent: false,
+    timer: null,
+    closedTimer: null,
+  };
+  btn.disabled = true;
+  btn.textContent = "Moving...";
+  setMigrateStatus("Opening the new site...");
+
+  migrateTransfer.closedTimer = setInterval(() => {
+    if (!migrateTransfer) return;
+    if (migrateTransfer.target.closed) {
+      failMigrationTransfer("Transfer window was closed. Try again.");
+    }
+  }, 500);
+  migrateTransfer.timer = setTimeout(() => {
+    failMigrationTransfer("Transfer timed out. Try again.");
+  }, 30000);
+}
+
+
+function handleMigrationMessage(event) {
+  if (!migrateTransfer) return;
+  const { target, receiverOrigin } = migrateTransfer;
+  if (event.origin !== receiverOrigin || event.source !== target) return;
+  const msg = event.data;
+  if (!msg || typeof msg !== "object") return;
+
+  if (msg.type === MIGRATE_READY_TYPE) {
+    if (migrateTransfer.sent) return;
+    migrateTransfer.sent = true;
+    setMigrateStatus("Moving your data...");
+    target.postMessage(
+      { type: MIGRATE_DATA_TYPE, payload: migrateTransfer.payload },
+      receiverOrigin,
+    );
+    return;
+  }
+
+  if (msg.type !== MIGRATE_RESULT_TYPE) return;
+  if (!msg.ok) {
+    failMigrationTransfer("Could not move your data. Try again.");
+    return;
+  }
+
+  clearMigrationWatch();
+  migrateTransfer = null;
+  safeStorageSet(MIGRATE_SEEN_KEY, "1");
+  safeStorageSet(MIGRATE_DONE_KEY, "1");
+  try {
+    target.postMessage({ type: MIGRATE_NAVIGATE_TYPE }, receiverOrigin);
+  } catch (_) {}
+  location.href = `${NEW_SITE_URL}/?migrated=1`;
 }
 
 
@@ -1273,6 +1390,7 @@ function wireMigrationNotice() {
     if (e.target === e.currentTarget) dismiss();
   };
   moveBtn.onclick = () => startMigrationTransfer(moveBtn);
+  window.addEventListener("message", handleMigrationMessage);
 
   const canPreview = MIGRATE_PREVIEW && location.hostname !== NEW_SITE_HOST;
   if (location.hostname !== OLD_SITE_HOST && !IS_LOCAL && !canPreview) return;
@@ -1678,10 +1796,7 @@ async function importSyncCode() {
       throw new Error("Invalid or unsupported sync data");
 
     const entries = Object.entries(parsed.d);
-    entries.forEach(([key, value]) => {
-      safeStorageSet(key, JSON.stringify(value));
-    });
-    if (parsed.d.vk_mylist !== undefined) appState.myListCache = null;
+    finishImportedData(parsed);
     applyImportedPlayerSource(parsed.d.vk_player);
 
     status.textContent =

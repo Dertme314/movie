@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="robots" content="noindex">
+    <title>Moving your data - Dert</title>
+    <link rel="icon" type="image/svg+xml" href="favicon.svg">
+    <style>
+        * {
+            box-sizing: border-box;
+        }
+
+        html,
+        body {
+            height: 100%;
+            margin: 0;
+        }
+
+        body {
+            display: grid;
+            place-items: center;
+            padding: 24px;
+            background:
+                radial-gradient(520px 360px at 50% 35%, rgba(229, 9, 20, .18), transparent 72%),
+                #08080b;
+            color: #fff;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            text-align: center;
+        }
+
+        .card {
+            width: 100%;
+            max-width: 340px;
+            padding: 30px 26px;
+            border-radius: 16px;
+            background: rgba(24, 24, 30, .72);
+            border: 1px solid rgba(255, 255, 255, .14);
+            box-shadow: 0 24px 70px rgba(0, 0, 0, .55);
+            backdrop-filter: blur(24px) saturate(150%);
+            -webkit-backdrop-filter: blur(24px) saturate(150%);
+        }
+
+        .badge {
+            width: 48px;
+            height: 48px;
+            margin: 0 auto 16px;
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: rgba(229, 9, 20, .16);
+            border: 1px solid rgba(229, 9, 20, .35);
+            color: #ff4d55;
+        }
+
+        h1 {
+            margin: 0 0 8px;
+            font-size: 1.15rem;
+            font-weight: 700;
+        }
+
+        p {
+            margin: 0;
+            color: #a5a5a5;
+            font-size: .86rem;
+            line-height: 1.5;
+        }
+
+        p.error {
+            color: #ff6b72;
+        }
+    </style>
+</head>
+
+<body>
+    <main class="card">
+        <div class="badge">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                stroke-linecap="round">
+                <path d="M4 4v5h5" />
+                <path d="M20 20v-5h-5" />
+                <path d="M20.49 9A9 9 0 0 0 5.64 5.64L4 4m16 16l-1.64-1.64A9 9 0 0 1 3.51 15" />
+            </svg>
+        </div>
+        <h1>Moving your data</h1>
+        <p id="migrate-receiver-status">Connecting to the old site...</p>
+    </main>
+    <script defer src="core.js"></script>
+    <script defer src="migrate-receiver.js"></script>
+</body>
+
+</html>
