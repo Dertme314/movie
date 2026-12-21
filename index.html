@@ -95,41 +95,25 @@
             </button>
             <div class="notification-dropdown" id="notification-dropdown">
                 <div class="notif-header">
-                    <strong>What’s New · v1.1.4</strong>
+                    <strong>What’s New · v1.1.5</strong>
                     <button id="notif-mark-seen" type="button">Mark seen</button>
                 </div>
                 <div class="notif-list">
                     <div class="notif-item">
                         <strong>New home</strong>
-                        <p>Dert has moved to watch.dertjustwhy.ca. If you are still on the old address, the popup will move your history and list across automatically. Report any problems on our <a href="https://discord.gg/MYQGCF5waZ" target="_blank" rel="noopener noreferrer">Discord server</a>.</p>
+                        <p>Dert is now at watch.dertjustwhy.ca. Moving your data now checks every save and merges with anything already on the new site. Report any problems on our <a href="https://discord.gg/MYQGCF5waZ" target="_blank" rel="noopener noreferrer">Discord server</a>.</p>
                     </div>
                     <div class="notif-item">
-                        <strong>New mobile layout</strong>
-                        <p>Home, TV Shows, Movies, Genres, and My List now live in the bottom nav.</p>
+                        <strong>Rows stay full</strong>
+                        <p>Switching between Home, Movies, and TV no longer removes titles from your rows.</p>
                     </div>
                     <div class="notif-item">
-                        <strong>Smoother browsing</strong>
-                        <p>Detail pages scroll properly, filters open on mobile, and menus stay reachable.</p>
+                        <strong>Your ratings are safe</strong>
+                        <p>Clear Cache now only clears temporary data and keeps your likes and match scores. Reset Progress also refreshes Continue Watching and progress bars right away.</p>
                     </div>
                     <div class="notif-item">
-                        <strong>Personalized Match</strong>
-                        <p>TMDB rating and your personal match are now shown separately.</p>
-                    </div>
-                    <div class="notif-item">
-                        <strong>Recommended for You</strong>
-                        <p>Your row now uses likes, dislikes, and watch history.</p>
-                    </div>
-                    <div class="notif-item">
-                        <strong>Smarter banner</strong>
-                        <p>The main banner can feature movies/shows you are more likely to enjoy.</p>
-                    </div>
-                    <div class="notif-item">
-                        <strong>Player updates</strong>
-                        <p>VidLink now uses JW player, and Vidy uses the documented URL.</p>
-                    </div>
-                    <div class="notif-item">
-                        <strong>New VidSrc domain</strong>
-                        <p>VidSrc now runs on vidsrc.ru resume and continue watching still work.</p>
+                        <strong>More reliable catalog</strong>
+                        <p>Catalog requests are now checked and rate limited so browsing stays fast and stable.</p>
                     </div>
                 </div>
             </div>
@@ -222,7 +206,7 @@
                         </svg>
                         <span>Legal &amp; Disclaimer</span>
                     </button>
-                    <div class="account-version">v1.1.4 · Powered by TMDB</div>
+                    <div class="account-version">v1.1.5 · Powered by TMDB</div>
                 </div>
             </div>
         </div>
@@ -663,6 +647,7 @@
         </div>
     </div>
 
+    <script defer src="sync-data.js"></script>
     <script defer src="core.js"></script>
     <script defer src="ui.js"></script>
     <script defer src="script.js"></script>

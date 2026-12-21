@@ -47,33 +47,35 @@
     }
 
     if (msg.type !== DATA_TYPE) return;
+    let result;
     try {
-      if (!isValidSyncData(msg.payload)) throw new Error("Invalid data");
-      const entries = Object.entries(msg.payload.d);
-      entries.forEach(([key, value]) => {
-        safeStorageSet(
-          key,
-          key === "vk_player" ? String(value) : JSON.stringify(value),
-        );
-      });
-      imported = true;
-      setStatus("Done. Returning to the new site...");
-      window.opener.postMessage(
-        { type: RESULT_TYPE, ok: true },
-        event.origin,
-      );
-      setTimeout(() => {
-        window.close();
-        setTimeout(() => {
-          if (statusEl) setStatus("Done. You can close this tab.");
-        }, 400);
-      }, 1500);
+      result = applySyncPayload(window.localStorage, msg.payload);
     } catch (_) {
-      setStatus("Could not move your data.", true);
+      result = {
+        ok: false,
+        error: "Could not access this browser's storage.",
+      };
+    }
+    if (!result.ok) {
+      setStatus(result.error || "Could not move your data.", true);
       window.opener.postMessage(
-        { type: RESULT_TYPE, ok: false },
+        {
+          type: RESULT_TYPE,
+          ok: false,
+          error: result.error || "Could not move your data.",
+        },
         event.origin,
       );
+      return;
     }
+    imported = true;
+    setStatus("Done. Returning to the new site...");
+    window.opener.postMessage({ type: RESULT_TYPE, ok: true }, event.origin);
+    setTimeout(() => {
+      window.close();
+      setTimeout(() => {
+        if (statusEl) setStatus("Done. You can close this tab.");
+      }, 400);
+    }, 1500);
   });
 })();

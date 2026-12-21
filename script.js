@@ -1,5 +1,5 @@
 /* script.js - boot, router, listeners, utility modals */
-const APP_VERSION = "v1.1.4";
+const APP_VERSION = "v1.1.5";
 const OLD_SITE_HOST = "dert-movie.vercel.app";
 const NEW_SITE_HOST = "watch.dertjustwhy.ca";
 const NEW_SITE_URL = "https://watch.dertjustwhy.ca";
@@ -1179,15 +1179,21 @@ function closeMigrateModal() {
 
 
 function finishImportedData(parsed) {
-  const entries = Object.entries(parsed.d);
-  entries.forEach(([key, value]) => {
-    safeStorageSet(
-      key,
-      key === "vk_player" ? String(value) : JSON.stringify(value),
-    );
-  });
+  let result;
+  try {
+    result = applySyncPayload(window.localStorage, parsed);
+  } catch (_) {
+    result = {
+      ok: false,
+      error: "Could not access this browser's storage.",
+    };
+  }
+  if (!result.ok) {
+    throw new Error(result.error || "Could not save synced data");
+  }
   if (parsed.d.vk_mylist !== undefined) appState.myListCache = null;
   invalidateTasteProfile();
+  return result;
 }
 
 
@@ -1360,7 +1366,11 @@ function handleMigrationMessage(event) {
 
   if (msg.type !== MIGRATE_RESULT_TYPE) return;
   if (!msg.ok) {
-    failMigrationTransfer("Could not move your data. Try again.");
+    const detail =
+      typeof msg.error === "string" && msg.error
+        ? msg.error.slice(0, 200)
+        : "Could not move your data. Try again.";
+    failMigrationTransfer(detail);
     return;
   }
 
@@ -1442,6 +1452,8 @@ function wireSettingsActions() {
       safeStorageKeys()
         .filter((k) => /^vk_p_(movie|tv)_\d+/.test(k))
         .forEach((k) => safeStorageRemove(k));
+      refreshProgressIndicators();
+      buildContinueRow();
       showToast("All progress reset");
     });
   };
@@ -1463,10 +1475,7 @@ function wireSettingsActions() {
       try {
         sessionStorage.clear();
       } catch (_) {}
-      safeStorageRemove("vk_likes");
-      invalidateTasteProfile();
-      buildTasteRow();
-      showToast("Cache and recommendations cleared");
+      showToast("Cache cleared");
     });
   };
 
@@ -1797,7 +1806,7 @@ async function importSyncCode() {
 
     const entries = Object.entries(parsed.d);
     finishImportedData(parsed);
-    applyImportedPlayerSource(parsed.d.vk_player);
+    applyImportedPlayerSource(safeStorageGet("vk_player"));
 
     status.textContent =
       `Synced ${entries.length} item${entries.length > 1 ? "s" : ""} successfully!`;

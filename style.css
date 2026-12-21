@@ -2077,7 +2077,8 @@ img {
     opacity: 0;
 }
 
-.card.tab-hidden {
+.card.tab-hidden,
+.card.hero-duplicate {
     display: none;
 }
 

@@ -289,7 +289,9 @@ function renderAllRows(allResults) {
 
 function updateTrackEdges(track) {
   const cards = Array.from(track.querySelectorAll(".card")).filter(
-    (card) => !card.classList.contains("tab-hidden"),
+    (card) =>
+      !card.classList.contains("tab-hidden") &&
+      !card.classList.contains("hero-duplicate"),
   );
   const trackRect = track.getBoundingClientRect();
 
@@ -323,7 +325,7 @@ function applyTabFilterToRow(row, page = appState.page) {
       !card.dataset.mediaType ||
       card.dataset.mediaType === expected;
     card.classList.toggle("tab-hidden", !show);
-    if (show) visible++;
+    if (show && !card.classList.contains("hero-duplicate")) visible++;
   });
   row.classList.toggle("hidden", Boolean(expected) && visible === 0);
   const track = row.querySelector(".slider-track");
@@ -547,8 +549,54 @@ function makeCard(item, badgeType, idx, options = {}) {
         ${resume ? `<div class="card-resume">${escapeHtml(resume.label)}</div>` : ""}
         ${genres ? `<div class="card-tags">${escapeHtml(genres)}</div>` : ""}`;
   card.appendChild(panel);
+  if (isHeroItem(item)) card.classList.add("hero-duplicate");
   cardItems.set(card, { item, options });
   return card;
+}
+
+
+function updateCardProgress(card, item) {
+  if (!card || !item) return;
+  const oldBar = card.querySelector(".card-progress");
+  if (oldBar) oldBar.remove();
+  const prog = getProgress(item.id, item.type);
+  if (prog && prog.progress > 2) {
+    const bar = document.createElement("div");
+    bar.className = "card-progress";
+    const fill = document.createElement("div");
+    fill.className = "card-progress-fill";
+    fill.style.width = Math.min(prog.progress, 100) + "%";
+    bar.appendChild(fill);
+    card.appendChild(bar);
+  }
+
+  const panel = card.querySelector(".card-panel");
+  if (!panel) return;
+  const oldResume = panel.querySelector(".card-resume");
+  const resume = resumeDescriptor(item);
+  if (!resume) {
+    if (oldResume) oldResume.remove();
+    return;
+  }
+  if (oldResume) {
+    oldResume.textContent = resume.label;
+    return;
+  }
+  const label = document.createElement("div");
+  label.className = "card-resume";
+  label.textContent = resume.label;
+  const tags = panel.querySelector(".card-tags");
+  if (tags) panel.insertBefore(label, tags);
+  else panel.appendChild(label);
+}
+
+
+function refreshProgressIndicators() {
+  document.querySelectorAll(".card").forEach((card) => {
+    const data = cardItems.get(card);
+    if (data) updateCardProgress(card, data.item);
+  });
+  if (appState.hero) renderHero();
 }
 
 
@@ -559,18 +607,31 @@ function heroTypeForPage(page) {
 }
 
 
-function removeHeroFromRows() {
+function isHeroItem(item) {
   const hero = appState.hero;
-  if (!hero) return;
+  return Boolean(
+    hero &&
+      item &&
+      String(item.id) === String(hero.id) &&
+      item.type === hero.type,
+  );
+}
+
+
+// Keep the hero out of rows visually without deleting cards from the DOM, so
+// changing heroes restores previous picks instead of shrinking rows over time.
+function syncHeroCardVisibility() {
+  const tracks = new Set();
   document.querySelectorAll(".card").forEach((card) => {
     const data = cardItems.get(card);
     if (!data) return;
-    if (
-      String(data.item.id) === String(hero.id) &&
-      data.item.type === hero.type
-    )
-      card.remove();
+    const hide = isHeroItem(data.item);
+    if (card.classList.contains("hero-duplicate") === hide) return;
+    card.classList.toggle("hero-duplicate", hide);
+    const track = card.closest(".slider-track");
+    if (track) tracks.add(track);
   });
+  tracks.forEach((track) => updateTrackEdges(track));
 }
 
 
@@ -579,7 +640,7 @@ async function setHero(item, fromTaste, requestId) {
   appState.hero = item;
   appState.hero.fromTaste = fromTaste;
   renderHero();
-  removeHeroFromRows();
+  syncHeroCardVisibility();
   await enrichHeroItem(item, requestId);
 }
 
