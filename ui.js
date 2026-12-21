@@ -38,6 +38,7 @@ function cyclePlayerSource(reloadIfPlaying = true) {
   const next = ids[(ids.indexOf(playerState.source) + 1) % ids.length];
   playerState.source = PROVIDERS[next] ? next : "vidlink";
   safeStorageSet("vk_player", playerState.source);
+  safeStorageSet("vk_player_explicit_v1", "1");
 
   const lbl = providerLabel();
   const playerText = document.getElementById("player-source-text");
@@ -259,17 +260,16 @@ function renderAllRows(allResults) {
   const main = document.getElementById("main-rows");
   main.innerHTML = "";
 
-  // Tier 1: chart rows share one global set so the top of the page has no
-  // duplicates. Tier 2: /discover/ genre rows dedupe only within themselves,
-  // so a genre row can still surface a title already shown in a chart row.
-  // Movie and TV ids share a numeric space, so key by type AND id.
+  // Only Trending and Popular share a cross-row dedupe set. Other chart and
+  // genre rows dedupe only within themselves, so Now Playing, Top Rated, and
+  // Upcoming keep their full lists. Movie and TV ids share a numeric space, so
+  // key by type AND id.
   const chartSeenIds = new Set();
+  const sharedDedupeRows = new Set(["trending", "popular-m"]);
   allResults.forEach((r) => {
     if (r.status !== "fulfilled") return;
     const { cfg, items } = r.value;
-    const seenIds = cfg.endpoint.includes("/discover/")
-      ? new Set()
-      : chartSeenIds;
+    const seenIds = sharedDedupeRows.has(cfg.id) ? chartSeenIds : new Set();
     const unique = items.filter((item) => {
       const key = `${item.type}_${item.id}`;
       if (seenIds.has(key)) return false;

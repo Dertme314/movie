@@ -1,5 +1,6 @@
 /* sync-data.js - sync payload validation, merge planning, verified storage writes */
 const SYNC_PLAYER_SOURCES = ["vidlink", "vidy", "vidsrc"];
+const PLAYER_EXPLICIT_KEY = "vk_player_explicit_v1";
 const SYNC_ARRAY_LIMITS = {
   vk_hist: 30,
   vk_mylist: 100,
@@ -233,12 +234,17 @@ function chooseProgressRaw(existingRaw, incomingValue) {
 }
 
 
-function choosePlayerRaw(existingRaw, incomingValue) {
+function choosePlayerRaw(storage, existingRaw, incomingValue) {
   if (
     typeof existingRaw === "string" &&
     SYNC_PLAYER_SOURCES.includes(existingRaw)
-  )
-    return existingRaw;
+  ) {
+    const explicit = storage.getItem(PLAYER_EXPLICIT_KEY) === "1";
+    // A stored vidlink with no explicit-choice marker is usually just the
+    // first-visit default, so let the imported old-site choice win. Any other
+    // valid stored provider, or an explicit new-site choice, stays untouched.
+    if (explicit || existingRaw !== "vidlink") return existingRaw;
+  }
   return String(incomingValue);
 }
 
@@ -248,7 +254,7 @@ function buildSyncWrites(storage, data) {
   Object.entries(data).forEach(([key, value]) => {
     if (key === "vk_player") {
       const existingRaw = storage.getItem(key);
-      plan[key] = choosePlayerRaw(existingRaw, value);
+      plan[key] = choosePlayerRaw(storage, existingRaw, value);
       return;
     }
     if (key.startsWith("vk_p_")) {

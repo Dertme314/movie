@@ -101,6 +101,30 @@ test("imports into an empty origin, including a raw player preference", () => {
   assert.deepEqual(JSON.parse(map.get("vk_p_movie_1")), incoming.d.vk_p_movie_1);
 });
 
+test("prefers imported player choice over an untouched first-visit default", () => {
+  const { map, storage } = makeStorage({
+    vk_player: "vidlink",
+    vk_player_default_vidlink_v1: "1",
+  });
+
+  const result = applySyncPayload(storage, payload({ vk_player: "vidy" }));
+
+  assert.equal(result.ok, true);
+  assert.equal(map.get("vk_player"), "vidy");
+});
+
+test("keeps a player explicitly chosen on the new site", () => {
+  const { map, storage } = makeStorage({
+    vk_player: "vidlink",
+    vk_player_explicit_v1: "1",
+  });
+
+  const result = applySyncPayload(storage, payload({ vk_player: "vidy" }));
+
+  assert.equal(result.ok, true);
+  assert.equal(map.get("vk_player"), "vidlink");
+});
+
 test("merges with existing new-site data instead of overwriting it", () => {
   const existingHistoryRaw = JSON.stringify([
     media(1, { title: "New site wins" }),
