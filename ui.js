@@ -176,6 +176,7 @@ function renderRowsSkeleton() {
 function renderHeroSkeleton() {
   const hero = document.getElementById("hero");
   if (!hero) return;
+  stopHeroTrailerPreview();
   hero.classList.add("is-loading");
   const title = document.getElementById("hero-title");
   const overview = document.getElementById("hero-overview");
@@ -186,10 +187,19 @@ function renderHeroSkeleton() {
   if (meta) meta.innerHTML = '<span class="skeleton skeleton-hero-meta"></span>';
   if (typeText) typeText.textContent = "";
   // No half-wired buttons while the hero item is still unknown.
-  ["hero-play-btn", "hero-info-btn"].forEach((id) => {
+  ["hero-play-btn", "hero-info-btn", "hero-list-btn"].forEach((id) => {
     const btn = document.getElementById(id);
     if (btn) btn.disabled = true;
   });
+  const dots = document.getElementById("hero-dots");
+  if (dots) {
+    dots.innerHTML = "";
+    dots.classList.add("hidden");
+  }
+  stopHeroRotation();
+  heroAnimateNext = false;
+  const content = document.querySelector("#hero .hero-content");
+  if (content) content.classList.remove("hero-swap");
 }
 
 
@@ -201,7 +211,7 @@ function clearHeroSkeleton() {
       "skeleton", "skeleton-hero-title", "skeleton-hero-text",
     );
   });
-  ["hero-play-btn", "hero-info-btn"].forEach((id) => {
+  ["hero-play-btn", "hero-info-btn", "hero-list-btn"].forEach((id) => {
     const btn = document.getElementById(id);
     if (btn) btn.disabled = false;
   });
@@ -635,35 +645,458 @@ function syncHeroCardVisibility() {
 }
 
 
-async function setHero(item, fromTaste, requestId) {
+const HERO_POOL_SIZE = 5;
+const HERO_ROTATE_MS = 10000;
+let heroRotateTimer = null;
+let heroCarouselBound = false;
+let heroHoverPaused = false;
+let heroFocusPaused = false;
+let heroInView = true;
+let heroAnimateNext = false;
+let heroSwapTimer = null;
+let heroBackdropToken = 0;
+let heroTrailerTimer = null;
+let heroTrailerPlayTimer = null;
+let heroTrailerPlayer = null;
+let heroTrailerStarting = false;
+let heroTrailerGeneration = 0;
+let heroTrailerTarget = "";
+let heroTrailerFailedTarget = "";
+let heroTrailerResizeObserver = null;
+let youtubeIframeApiPromise = null;
+
+
+function loadYouTubeIframeApi() {
+  if (window.YT && window.YT.Player) return Promise.resolve(window.YT);
+  if (youtubeIframeApiPromise) return youtubeIframeApiPromise;
+
+  youtubeIframeApiPromise = new Promise((resolve, reject) => {
+    const previousReady = window.onYouTubeIframeAPIReady;
+    const script = document.createElement("script");
+    script.src = "https://www.youtube.com/iframe_api";
+    script.async = true;
+    script.onload = () => {
+      if (window.YT && window.YT.Player) resolve(window.YT);
+    };
+    script.onerror = () => {
+      youtubeIframeApiPromise = null;
+      reject(new Error("YouTube's trailer player could not be loaded"));
+    };
+    window.onYouTubeIframeAPIReady = () => {
+      if (typeof previousReady === "function") previousReady();
+      if (window.YT && window.YT.Player) resolve(window.YT);
+      else reject(new Error("YouTube's trailer player did not initialize"));
+    };
+    document.head.appendChild(script);
+  });
+  return youtubeIframeApiPromise;
+}
+
+
+function heroTrailerAllowed() {
+  return (
+    document.visibilityState !== "hidden" &&
+    heroInView &&
+    !prefersReducedMotion() &&
+    location.protocol !== "file:" &&
+    !document.querySelector(
+      ".detail-overlay.active, .player-overlay.active, .trailer-overlay.active, .legal-overlay.active, .sync-overlay.active, .migrate-overlay.active",
+    )
+  );
+}
+
+
+function setHeroTrailerMuteButton(muted) {
+  const button = document.getElementById("hero-trailer-toggle");
+  if (!button) return;
+  const action = muted ? "Unmute" : "Mute";
+  button.setAttribute("aria-label", `${action} hero trailer`);
+  button.setAttribute("title", `${action} hero trailer`);
+  button.setAttribute("aria-pressed", String(muted));
+  button.innerHTML = muted
+    ? `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5 6 9H3v6h3l5 4V5z"/><line x1="17" y1="9" x2="23" y2="15"/><line x1="23" y1="9" x2="17" y2="15"/></svg>`
+    : `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5 6 9H3v6h3l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M19 5a10 10 0 0 1 0 14"/></svg>`;
+}
+
+
+function resizeHeroTrailerPlayer() {
+  if (!heroTrailerPlayer) return;
+  const layer = document.getElementById("hero-trailer-layer");
+  const rect = layer?.getBoundingClientRect();
+  if (!rect || !rect.width || !rect.height) return;
+  const width = Math.max(rect.width, rect.height * (16 / 9));
+  const height = Math.max(rect.height, rect.width * (9 / 16));
+  heroTrailerPlayer.setSize(Math.ceil(width), Math.ceil(height));
+}
+
+
+function stopHeroTrailerPreview() {
+  heroTrailerGeneration++;
+  if (heroTrailerTimer) {
+    clearTimeout(heroTrailerTimer);
+    heroTrailerTimer = null;
+  }
+  if (heroTrailerPlayTimer) {
+    clearTimeout(heroTrailerPlayTimer);
+    heroTrailerPlayTimer = null;
+  }
+  if (heroTrailerResizeObserver) {
+    heroTrailerResizeObserver.disconnect();
+    heroTrailerResizeObserver = null;
+  }
+  window.removeEventListener("resize", resizeHeroTrailerPlayer);
+  if (heroTrailerPlayer) {
+    heroTrailerPlayer.destroy();
+    heroTrailerPlayer = null;
+  }
+  heroTrailerStarting = false;
+  const layer = document.getElementById("hero-trailer-layer");
+  if (layer) {
+    layer.classList.remove("active");
+    layer.innerHTML = '<div id="hero-trailer-player"></div>';
+  }
+  const button = document.getElementById("hero-trailer-toggle");
+  if (button) button.hidden = true;
+}
+
+
+async function startHeroTrailerPreview(item, generation) {
+  if (
+    generation !== heroTrailerGeneration ||
+    appState.hero !== item ||
+    !heroTrailerAllowed()
+  )
+    return;
+  heroTrailerStarting = true;
+  try {
+    const YT = await loadYouTubeIframeApi();
+    if (generation !== heroTrailerGeneration) return;
+    if (appState.hero !== item || !heroTrailerAllowed()) {
+      heroTrailerStarting = false;
+      return;
+    }
+    const layer = document.getElementById("hero-trailer-layer");
+    if (!layer) {
+      heroTrailerStarting = false;
+      return;
+    }
+    layer.innerHTML = '<div id="hero-trailer-player"></div>';
+    heroTrailerPlayer = new YT.Player("hero-trailer-player", {
+      width: "100%",
+      height: "100%",
+      videoId: item.trailerKey,
+      playerVars: {
+        autoplay: 1,
+        controls: 0,
+        disablekb: 1,
+        enablejsapi: 1,
+        loop: 1,
+        modestbranding: 1,
+        mute: 1,
+        origin: location.origin,
+        playlist: item.trailerKey,
+        playsinline: 1,
+        rel: 0,
+      },
+      events: {
+        onReady(event) {
+          if (
+            generation !== heroTrailerGeneration ||
+            appState.hero !== item ||
+            !heroTrailerAllowed()
+          ) {
+            event.target.destroy();
+            return;
+          }
+          heroTrailerPlayer = event.target;
+          heroTrailerStarting = false;
+          event.target.mute();
+          event.target.playVideo();
+          heroTrailerPlayTimer = setTimeout(() => {
+            heroTrailerPlayTimer = null;
+            if (
+              generation === heroTrailerGeneration &&
+              heroTrailerPlayer &&
+              heroTrailerPlayer.getPlayerState() !== YT.PlayerState.PLAYING
+            ) {
+              heroTrailerFailedTarget = heroTrailerTarget;
+              stopHeroTrailerPreview();
+            }
+          }, 5000);
+        },
+        onStateChange(event) {
+          if (
+            generation !== heroTrailerGeneration ||
+            event.data !== YT.PlayerState.PLAYING
+          )
+            return;
+          if (heroTrailerPlayTimer) {
+            clearTimeout(heroTrailerPlayTimer);
+            heroTrailerPlayTimer = null;
+          }
+          if (layer.classList.contains("active")) return;
+          setHeroTrailerMuteButton(true);
+          const button = document.getElementById("hero-trailer-toggle");
+          if (button) button.hidden = false;
+          layer.classList.add("active");
+          resizeHeroTrailerPlayer();
+          if ("ResizeObserver" in window) {
+            heroTrailerResizeObserver = new ResizeObserver(
+              resizeHeroTrailerPlayer,
+            );
+            heroTrailerResizeObserver.observe(layer);
+          } else {
+            window.addEventListener("resize", resizeHeroTrailerPlayer);
+          }
+        },
+        onError(event) {
+          if (generation !== heroTrailerGeneration) return;
+          console.warn("Hero trailer preview could not be played", event.data);
+          heroTrailerFailedTarget = heroTrailerTarget;
+          stopHeroTrailerPreview();
+        },
+        onAutoplayBlocked() {
+          if (generation !== heroTrailerGeneration) return;
+          heroTrailerFailedTarget = heroTrailerTarget;
+          stopHeroTrailerPreview();
+        },
+      },
+    });
+  } catch (error) {
+    if (generation !== heroTrailerGeneration) return;
+    console.warn("Hero trailer preview is unavailable", error);
+    heroTrailerFailedTarget = heroTrailerTarget;
+    stopHeroTrailerPreview();
+  }
+}
+
+
+function syncHeroTrailerPreview(item = appState.hero) {
+  if (!item) {
+    stopHeroTrailerPreview();
+    heroTrailerTarget = "";
+    heroTrailerFailedTarget = "";
+    return;
+  }
+  const target = `${item.type}:${item.id}:${item.trailerKey || ""}`;
+  if (target !== heroTrailerTarget) {
+    stopHeroTrailerPreview();
+    heroTrailerTarget = target;
+    heroTrailerFailedTarget = "";
+  }
+  if (!item.trailerKey || !heroTrailerAllowed()) {
+    if (heroTrailerTimer || heroTrailerStarting || heroTrailerPlayer)
+      stopHeroTrailerPreview();
+    return;
+  }
+  if (heroTrailerFailedTarget === target) return;
+  if (heroTrailerTimer || heroTrailerStarting || heroTrailerPlayer) return;
+  const generation = heroTrailerGeneration;
+  heroTrailerTimer = setTimeout(() => {
+    heroTrailerTimer = null;
+    void startHeroTrailerPreview(item, generation);
+  }, 2500);
+}
+
+
+function prefersReducedMotion() {
+  return Boolean(
+    window.matchMedia &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+  );
+}
+
+
+function stopHeroRotation() {
+  if (heroRotateTimer) {
+    clearTimeout(heroRotateTimer);
+    heroRotateTimer = null;
+  }
+}
+
+
+function heroRotationBlocked() {
+  if (document.hidden) return true;
+  if (heroHoverPaused || heroFocusPaused) return true;
+  if (!heroInView) return true;
+  if (
+    document.querySelector(
+      ".detail-overlay.active, .player-overlay.active, .sync-overlay.active",
+    )
+  )
+    return true;
+  return false;
+}
+
+
+function heroRotateTick() {
+  heroRotateTimer = null;
+  const pool = appState.heroPool || [];
+  if (pool.length < 2 || prefersReducedMotion()) return;
+  if (heroRotationBlocked()) {
+    heroRotateTimer = setTimeout(heroRotateTick, 1500);
+    return;
+  }
+  showHeroAt(appState.heroIndex + 1);
+}
+
+
+function scheduleHeroRotation(delay = HERO_ROTATE_MS) {
+  stopHeroRotation();
+  const pool = appState.heroPool || [];
+  if (pool.length < 2 || prefersReducedMotion()) return;
+  heroRotateTimer = setTimeout(heroRotateTick, delay);
+}
+
+
+function initHeroCarouselControls() {
+  if (heroCarouselBound) return;
+  const hero = document.getElementById("hero");
+  if (!hero) return;
+  heroCarouselBound = true;
+  const trailerToggle = document.getElementById("hero-trailer-toggle");
+  if (trailerToggle) {
+    trailerToggle.onclick = () => {
+      if (!heroTrailerPlayer) return;
+      if (heroTrailerPlayer.isMuted()) {
+        heroTrailerPlayer.unMute();
+        setHeroTrailerMuteButton(false);
+      } else {
+        heroTrailerPlayer.mute();
+        setHeroTrailerMuteButton(true);
+      }
+    };
+  }
+  hero.addEventListener("mouseenter", () => {
+    heroHoverPaused = true;
+    scheduleHeroRotation();
+  });
+  hero.addEventListener("mouseleave", () => {
+    heroHoverPaused = false;
+    scheduleHeroRotation();
+  });
+  hero.addEventListener("focusin", (e) => {
+    // Mouse clicks focus buttons too; only keyboard focus should pause.
+    let keyboardFocus = true;
+    try {
+      keyboardFocus = e.target.matches(":focus-visible");
+    } catch (_) {}
+    if (!keyboardFocus) return;
+    heroFocusPaused = true;
+    scheduleHeroRotation();
+  });
+  hero.addEventListener("focusout", (e) => {
+    if (!hero.contains(e.relatedTarget)) {
+      heroFocusPaused = false;
+      scheduleHeroRotation();
+    }
+  });
+  document.addEventListener("visibilitychange", () => {
+    scheduleHeroRotation();
+    syncHeroTrailerPreview(appState.hero);
+  });
+  if ("IntersectionObserver" in window) {
+    new IntersectionObserver(
+      (entries) => {
+        const entry = entries[0];
+        heroInView = entry ? entry.isIntersecting : true;
+        scheduleHeroRotation();
+        syncHeroTrailerPreview(appState.hero);
+      },
+      { threshold: 0.15 },
+    ).observe(hero);
+  }
+  if ("MutationObserver" in window) {
+    const overlays = document.querySelectorAll(
+      ".detail-overlay, .player-overlay, .trailer-overlay, .legal-overlay, .sync-overlay, .migrate-overlay",
+    );
+    const overlayObserver = new MutationObserver(() =>
+      syncHeroTrailerPreview(appState.hero),
+    );
+    overlays.forEach((overlay) =>
+      overlayObserver.observe(overlay, {
+        attributes: true,
+        attributeFilter: ["class"],
+      }),
+    );
+  }
+}
+
+
+function showHeroAt(index, options = {}) {
+  const pool = appState.heroPool || [];
+  if (!pool.length) return;
+  const len = pool.length;
+  const nextIndex = ((index % len) + len) % len;
+  if (options.resetTimer !== false) scheduleHeroRotation();
+  if (pool[nextIndex] === appState.hero) return;
+  appState.heroIndex = nextIndex;
+  heroAnimateNext =
+    options.animate !== false && len > 1 && !prefersReducedMotion();
+  const requestId = ++appState.heroRequest;
+  setHero(pool[nextIndex], appState.heroPoolFromTaste, requestId, {
+    syncRows: false,
+  });
+}
+
+
+function startHeroCarousel(items, fromTaste, requestId) {
+  if (!items.length || requestId !== appState.heroRequest) return;
+  stopHeroRotation();
+  appState.heroPool = items.slice(0, HERO_POOL_SIZE);
+  appState.heroPoolFromTaste = Boolean(fromTaste);
+  initHeroCarouselControls();
+  const start = Math.floor(Math.random() * appState.heroPool.length);
+  appState.heroIndex = start;
+  heroAnimateNext = false;
+  setHero(appState.heroPool[start], fromTaste, requestId);
+  scheduleHeroRotation();
+}
+
+
+async function setHero(item, fromTaste, requestId, options = {}) {
   if (!item || requestId !== appState.heroRequest) return;
   appState.hero = item;
   appState.hero.fromTaste = fromTaste;
   renderHero();
-  syncHeroCardVisibility();
+  if (options.syncRows !== false) syncHeroCardVisibility();
   await enrichHeroItem(item, requestId);
 }
 
 
 async function enrichHeroItem(item, requestId) {
-  if (!item || item.logoFetched) return;
-  item.logoFetched = true;
+  if (!item || item.logoFetched || item.logoFetching) return;
+  item.logoFetching = true;
   try {
     const data = await tmdb(`/${item.type}/${item.id}`, DETAIL_EXTRA);
-    if (appState.hero !== item || requestId !== appState.heroRequest) return;
-    item.titleLogo = pickTitleLogo(data);
-    item.certification = pickCertification(data, item.type);
-    item.trailerKey = pickTrailer(data);
-    item.releaseInfo = pickReleaseInfo(data, item.type);
-    item.releaseStatus = data.status || item.releaseStatus;
-    item.voteCount = Number(data.vote_count) || item.voteCount || 0;
-    renderHero();
-  } catch (_) {}
+    if (!item.logoFetched) {
+      item.titleLogo = item.titleLogo || pickTitleLogo(data);
+      item.certification =
+        item.certification || pickCertification(data, item.type);
+      item.trailerKey = item.trailerKey || pickTrailer(data);
+      item.releaseInfo = item.releaseInfo || pickReleaseInfo(data, item.type);
+      item.releaseStatus = data.status || item.releaseStatus;
+      item.voteCount = Number(data.vote_count) || item.voteCount || 0;
+      item.logoFetched = true;
+    }
+    if (appState.hero === item && requestId === appState.heroRequest) {
+      renderHero();
+    }
+  } catch (_) {
+    // Leave the item unmarked so a later turn in the carousel retries.
+  } finally {
+    item.logoFetching = false;
+  }
 }
 
 
 async function pickHero(pageType = appState.page) {
+  stopHeroRotation();
   const requestId = ++appState.heroRequest;
+  appState.heroPool = [];
+  appState.heroPoolFromTaste = false;
+  appState.heroIndex = -1;
+  renderHeroDots();
   const heroType = heroTypeForPage(pageType);
   const matchesType = (item) => !heroType || item.type === heroType;
 
@@ -683,8 +1116,8 @@ async function pickHero(pageType = appState.page) {
         )
         .sort((a, b) => computeMatch(b) - computeMatch(a));
       if (use.length) {
-        return setHero(
-          use[Math.floor(Math.random() * Math.min(use.length, 5))],
+        return startHeroCarousel(
+          use.slice(0, HERO_POOL_SIZE),
           true,
           requestId,
         );
@@ -700,18 +1133,123 @@ async function pickTrendingHero(heroType = null, requestId = appState.heroReques
     const all = (data.results || [])
       .map((r) => norm(r))
       .filter((i) => i && i.backdrop && i.desc);
-    const list = all.filter(
-      (i) => (!heroType || i.type === heroType) && isReleased(i),
-    );
+    const seen = new Set();
+    const list = all.filter((i) => {
+      if ((heroType && i.type !== heroType) || !isReleased(i)) return false;
+      const key = `${i.type}_${i.id}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
     if (!list.length) return;
-    return setHero(
-      list[Math.floor(Math.random() * Math.min(list.length, 6))],
-      false,
-      requestId,
-    );
+    return startHeroCarousel(list.slice(0, HERO_POOL_SIZE), false, requestId);
   };
   if (appState.trending) return use(appState.trending);
   return tmdb("/trending/all/week").then(use).catch(() => {});
+}
+
+
+function primaryHeroGenre(item) {
+  for (const id of item?.genreIds || []) {
+    const name = GENRE_MAP[id];
+    if (name) return name;
+  }
+  return null;
+}
+
+
+function applyHeroBackdrop(url, posterUrl) {
+  if (!url) return;
+  const layers = [...document.querySelectorAll("#hero .hero-backdrop")];
+  if (!layers.length) return;
+  const poster = posterUrl || url;
+  const key = `${url}|${poster}`;
+  const active = layers.find((layer) => layer.classList.contains("active"));
+  if (active && active.dataset.src === key) return;
+  const next = layers.find((layer) => layer !== active) || layers[0];
+  const reveal = () => {
+    next.style.setProperty("--hero-desktop", `url("${url}")`);
+    next.style.setProperty("--hero-poster", `url("${poster}")`);
+    next.dataset.src = key;
+    next.classList.add("active");
+    if (active && active !== next) active.classList.remove("active");
+  };
+  if (!active || prefersReducedMotion()) {
+    reveal();
+    return;
+  }
+  const token = ++heroBackdropToken;
+  // Preload the artwork the current viewport actually shows (phone cards use
+  // the vertical poster; desktop uses the wide backdrop).
+  const img = new Image();
+  img.onload = () => {
+    if (token === heroBackdropToken) reveal();
+  };
+  img.onerror = () => {
+    if (token === heroBackdropToken) reveal();
+  };
+  const usePoster =
+    window.matchMedia && window.matchMedia("(max-width: 768px)").matches;
+  img.src = usePoster ? poster : url;
+}
+
+
+function renderHeroDots() {
+  const box = document.getElementById("hero-dots");
+  if (!box) return;
+  const pool = appState.heroPool || [];
+  if (pool.length < 2) {
+    box.classList.add("hidden");
+    box.innerHTML = "";
+    delete box.dataset.pool;
+    return;
+  }
+  box.classList.remove("hidden");
+  const sig = pool.map((item) => `${item.type}_${item.id}`).join("|");
+  if (box.dataset.pool !== sig) {
+    box.dataset.pool = sig;
+    box.innerHTML = "";
+    pool.forEach((item, i) => {
+      const dot = document.createElement("button");
+      dot.type = "button";
+      dot.className = "hero-dot";
+      dot.setAttribute("aria-label", `Show featured title ${i + 1}: ${item.title}`);
+      dot.addEventListener("click", () => showHeroAt(i));
+      box.appendChild(dot);
+    });
+  }
+  [...box.children].forEach((dot, i) => {
+    const isActive = i === appState.heroIndex;
+    dot.classList.toggle("active", isActive);
+    if (isActive) dot.setAttribute("aria-current", "true");
+    else dot.removeAttribute("aria-current");
+  });
+}
+
+
+function syncHeroListBtn(item) {
+  const btn = document.getElementById("hero-list-btn");
+  if (!btn || !item) return;
+  const yes = isInMyList(item.id, item.type);
+  btn.classList.toggle("in-list", yes);
+  btn.title = yes ? "Remove from My List" : "Add to My List";
+  btn.setAttribute("aria-label", btn.title);
+  btn.onclick = () => {
+    toggleMyList(item);
+    syncHeroListBtn(item);
+    if (appState.page === "mylist") showMyList();
+  };
+}
+
+
+function replayHeroContentSwap() {
+  const content = document.querySelector("#hero .hero-content");
+  if (!content) return;
+  content.classList.remove("hero-swap");
+  void content.offsetWidth;
+  content.classList.add("hero-swap");
+  clearTimeout(heroSwapTimer);
+  heroSwapTimer = setTimeout(() => content.classList.remove("hero-swap"), 650);
 }
 
 
@@ -719,8 +1257,10 @@ function renderHero() {
   if (!appState.hero) return;
   clearHeroSkeleton();
   const hero = appState.hero;
-  document.getElementById("hero").style.backgroundImage =
-    `url(${hero.backdropOriginal || hero.backdrop})`;
+  applyHeroBackdrop(
+    hero.backdropOriginal || hero.backdrop,
+    hero.posterLarge || hero.poster || hero.backdropOriginal || hero.backdrop,
+  );
 
   const titleEl = document.getElementById("hero-title");
   const logoEl = document.getElementById("hero-logo");
@@ -742,92 +1282,32 @@ function renderHero() {
   document.getElementById("hero-type-text").textContent =
     hero.type === "tv" ? "S E R I E S" : "F I L M";
 
-  // The right-hand pill is a maturity rating, not a duplicate of the year.
-  const heroAge = document.getElementById("hero-age");
-  if (heroAge) {
-    const ageText =
-      hero.certification || (hero.type === "tv" ? "TV" : "Film");
-    const ageLabel = heroAge.querySelector(".age-text");
-    if (ageLabel) ageLabel.textContent = ageText;
-    heroAge.setAttribute("aria-label", `Rated ${ageText}`);
-  }
-
   const meta = document.getElementById("hero-metadata");
   meta.innerHTML = "";
-  const heroMatch = computeMatch(appState.hero);
-  if (heroMatch) {
-    const ms = document.createElement("span");
-    ms.className = "match-score";
-    ms.textContent = `${heroMatch}% Match`;
-    meta.appendChild(ms);
-  }
-  if (appState.hero.rating) {
-    const rating = document.createElement("span");
-    rating.className = "hero-rating";
-    rating.textContent = `★ ${appState.hero.rating}/10`;
-    meta.appendChild(rating);
-  }
-  if (appState.hero.year) {
-    const y = document.createElement("span");
-    y.className = "meta-year";
-    y.textContent = appState.hero.year;
-    meta.appendChild(y);
-  }
-  const mb = document.createElement("span");
-  mb.className = "meta-badge";
-  mb.textContent = "HD";
-  meta.appendChild(mb);
-
-  const newBadge = document.createElement("span");
-  newBadge.className = "meta-new-badge";
-  newBadge.style.display = "none";
-  meta.appendChild(newBadge);
-
-  const showNewBadge = (text) => {
-    newBadge.textContent = text;
-    newBadge.style.display = "";
-  };
-
-  if (appState.hero.type === "movie" && appState.hero.date && isRecent(appState.hero.date, 14)) {
-    appState.hero._newBadge = "Recently Added";
-    showNewBadge(appState.hero._newBadge);
-  } else if (appState.hero.type === "tv") {
-    if (appState.hero._newBadge) showNewBadge(appState.hero._newBadge);
-    if (!appState.hero._tvBadgeChecked) {
-      appState.hero._tvBadgeChecked = true;
-      const thisHero = appState.hero;
-      tmdb(`/tv/${appState.hero.id}`, DETAIL_EXTRA)
-        .then((det) => {
-          if (appState.hero !== thisHero) return;
-          if (!thisHero.titleLogo) thisHero.titleLogo = pickTitleLogo(det);
-          if (!thisHero.certification)
-            thisHero.certification = pickCertification(det, "tv");
-          if (!thisHero.trailerKey) thisHero.trailerKey = pickTrailer(det);
-          if (det.status) thisHero.releaseStatus = det.status;
-          if (!thisHero.voteCount)
-            thisHero.voteCount = Number(det.vote_count) || 0;
-          renderHero();
-          const latestSeason = (det.seasons || [])
-            .filter((s) => s.season_number > 0 && s.air_date)
-            .sort((a, b) => b.air_date.localeCompare(a.air_date))[0];
-          if (latestSeason && isRecent(latestSeason.air_date, 14)) {
-            appState.hero._newBadge = "New Season";
-            showNewBadge(appState.hero._newBadge);
-            return;
-          }
-          const lastEp = det.last_episode_to_air;
-          if (lastEp && lastEp.air_date && isRecent(lastEp.air_date, 14)) {
-            appState.hero._newBadge = "New Episode";
-            showNewBadge(appState.hero._newBadge);
-          }
-        })
-        .catch(() => {});
+  const heroMatch = computeMatch(hero);
+  const metaParts = [];
+  if (hero.rating) metaParts.push(`★ ${hero.rating}`);
+  if (hero.year) metaParts.push(hero.year);
+  const genre = primaryHeroGenre(hero);
+  if (genre) metaParts.push(genre);
+  if (hero.certification) metaParts.push(hero.certification);
+  metaParts.forEach((text, i) => {
+    if (i) {
+      const sep = document.createElement("span");
+      sep.className = "hero-meta-sep";
+      sep.setAttribute("aria-hidden", "true");
+      sep.textContent = "·";
+      meta.appendChild(sep);
     }
-  }
+    const item = document.createElement("span");
+    item.className = "hero-meta-item";
+    item.textContent = text;
+    meta.appendChild(item);
+  });
 
   const pickLabel = document.getElementById("hero-pick-label");
   if (pickLabel) {
-    if (appState.hero.fromTaste && heroMatch) {
+    if (hero.fromTaste && heroMatch) {
       pickLabel.textContent = "Picked for you";
       pickLabel.classList.remove("hidden");
     } else {
@@ -863,8 +1343,15 @@ function renderHero() {
       ? () => showToast(unavailableMessage(hero))
       : () => playContent(hero, resume?.season, resume?.episode);
   }
+  syncHeroListBtn(hero);
   document.getElementById("hero-info-btn").onclick = (e) =>
     openDetail(hero, true, e.currentTarget);
+  renderHeroDots();
+  syncHeroTrailerPreview(hero);
+  if (heroAnimateNext) {
+    heroAnimateNext = false;
+    replayHeroContentSwap();
+  }
 }
 
 
@@ -1004,6 +1491,7 @@ async function fetchRelated(item) {
 
 async function openDetail(item, updateUrl = true, focusEl = null) {
   if (!item) return;
+  stopHeroTrailerPreview();
   const requestId = ++uiState.detailRequest;
   if (uiState.detailSwitchTimer) {
     clearTimeout(uiState.detailSwitchTimer);
@@ -1267,6 +1755,7 @@ function closeDetail(updateUrl = true) {
   // Invalidate any in-flight detail/episode fetch before tearing down state.
   uiState.detailRequest++;
   document.getElementById("detail-overlay").classList.remove("active");
+  syncHeroTrailerPreview(appState.hero);
   syncBodyScrollLock();
   appState.detailItem = null;
   appState.detailSeason = null;
@@ -1433,6 +1922,7 @@ function getResumePosition(id, type, season, episode) {
 
 function playContent(item, season, episode, updateUrl = true) {
   if (!item) return;
+  stopHeroTrailerPreview();
   const availability = playbackStatus(item);
   if (isPlaybackBlocked(item)) {
     warnUnreleased(item);
@@ -1550,6 +2040,7 @@ function closePlayer(updateUrl = true) {
   playerState.ignoreMessages = true;
   destroyPlayerFrame();
   document.getElementById("player-overlay").classList.remove("active");
+  syncHeroTrailerPreview(appState.hero);
   syncBodyScrollLock();
   preserveViewportDuring(() => buildContinueRow());
   restoreReturnFocus("playerReturnFocus");
@@ -1749,15 +2240,13 @@ async function fetchSuggestions(q) {
     box.querySelectorAll(".suggest-item").forEach((el, idx) => {
       el.onclick = () => {
         addRecentSearch(q);
-        box.classList.remove("active");
-        box.innerHTML = "";
+        collapseSearch();
         openDetail(items[idx]);
       };
     });
     document.getElementById("suggest-see-all").onclick = () => {
       addRecentSearch(q);
-      box.classList.remove("active");
-      box.innerHTML = "";
+      collapseSearch();
       doSearch(q);
     };
     box.classList.add("active");
@@ -1778,7 +2267,7 @@ function getRecentSearches() {
   try {
     const arr = JSON.parse(safeStorageGet("vk_recent_searches") || "[]");
     return Array.isArray(arr)
-      ? arr.filter((s) => typeof s === "string" && s.trim()).slice(0, 8)
+      ? arr.filter((s) => typeof s === "string" && s.trim()).slice(0, 5)
       : [];
   } catch (_) {
     return [];
@@ -1794,7 +2283,7 @@ function addRecentSearch(q) {
   );
   list.unshift(term);
   try {
-    safeStorageSet("vk_recent_searches", JSON.stringify(list.slice(0, 8)));
+    safeStorageSet("vk_recent_searches", JSON.stringify(list.slice(0, 5)));
   } catch (_) {}
 }
 
@@ -1828,11 +2317,8 @@ function showRecentSearches() {
   box.querySelectorAll(".recent-item").forEach((el, idx) => {
     el.onclick = () => {
       const val = list[idx];
-      const input = document.getElementById("search-input");
-      if (input) input.value = val;
-      document.getElementById("search-wrapper").classList.add("has-text");
       addRecentSearch(val);
-      hideSuggestions();
+      collapseSearch();
       doSearch(val);
     };
   });

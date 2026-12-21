@@ -41,7 +41,15 @@
             <div class="logo" id="logo-btn" tabindex="0" role="button">
                 <span class="logo-v">D</span>ERT
             </div>
-            <ul class="nav-links" id="nav-links">
+            <div class="mobile-menu-btn" id="mobile-menu-btn" tabindex="0" role="button" aria-haspopup="true" aria-expanded="false" aria-controls="mobile-dropdown">
+                <span id="mobile-menu-label">Home</span>
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                    <path d="M7 10l5 5 5-5z" />
+                </svg>
+            </div>
+        </div>
+        <div class="nav-pill">
+        <ul class="nav-links" id="nav-links">
                 <li class="nav-link active" data-page="home" tabindex="0" role="button">Home</li>
                 <li class="nav-link" data-page="movies" tabindex="0" role="button">Movies</li>
                 <li class="nav-link" data-page="tv" tabindex="0" role="button">TV Shows</li>
@@ -50,14 +58,7 @@
                 </li>
                 <li class="nav-link" data-page="mylist" tabindex="0" role="button"><span class="mylist-label">My List<span class="mylist-count hidden">0</span></span></li>
             </ul>
-            <div class="mobile-menu-btn" id="mobile-menu-btn" tabindex="0" role="button">
-                <span>Browse</span>
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor">
-                    <path d="M7 10l5 5 5-5z" />
-                </svg>
-            </div>
-        </div>
-        <div class="nav-right">
+            <div class="nav-right">
             <div class="search-wrapper" id="search-wrapper">
                 <button class="search-btn" id="search-btn" title="Search" aria-label="Search">
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"
@@ -210,19 +211,35 @@
                 </div>
             </div>
         </div>
+        </div>
 
-        <!-- Outside .nav-links so it can also open on mobile, where that list is hidden. -->
+        <!-- Outside .nav-pill so it can also open on mobile, where .nav-links is hidden. -->
         <div class="filter-dropdown" id="filter-dropdown">
             <!-- Genres will be injected here -->
         </div>
     </nav>
 
-    <div class="mobile-dropdown" id="mobile-dropdown">
-        <div class="mobile-dropdown-item active" data-page="home" tabindex="0" role="button">Home</div>
-        <div class="mobile-dropdown-item" data-page="movies" tabindex="0" role="button">Movies</div>
-        <div class="mobile-dropdown-item" data-page="tv" tabindex="0" role="button">TV Shows</div>
-        <div class="mobile-dropdown-item" data-page="filter" tabindex="0" role="button">Filter</div>
-        <div class="mobile-dropdown-item" data-page="mylist" tabindex="0" role="button"><span class="mylist-label">My List<span class="mylist-count hidden">0</span></span></div>
+    <div class="mobile-dropdown" id="mobile-dropdown" role="menu" aria-label="Browse">
+        <div class="mobile-dropdown-item active" data-page="home" tabindex="0" role="button">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /><polyline points="9 22 9 12 15 12 15 22" /></svg>
+            <span>Home</span>
+        </div>
+        <div class="mobile-dropdown-item" data-page="movies" tabindex="0" role="button">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2" /><line x1="7" y1="4" x2="7" y2="20" /><line x1="17" y1="4" x2="17" y2="20" /><line x1="2" y1="12" x2="7" y2="12" /><line x1="17" y1="12" x2="22" y2="12" /></svg>
+            <span>Movies</span>
+        </div>
+        <div class="mobile-dropdown-item" data-page="tv" tabindex="0" role="button">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="7" width="20" height="15" rx="2" /><polyline points="17 2 12 7 7 2" /></svg>
+            <span>TV Shows</span>
+        </div>
+        <div class="mobile-dropdown-item" data-page="filter" tabindex="0" role="button">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3" /></svg>
+            <span>Genres</span>
+        </div>
+        <div class="mobile-dropdown-item" data-page="mylist" tabindex="0" role="button">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" /></svg>
+            <span class="mylist-label">My List<span class="mylist-count hidden">0</span></span>
+        </div>
     </div>
 
     <nav class="mobile-bottom-nav" id="mobile-bottom-nav">
@@ -264,8 +281,22 @@
     </nav>
 
     <header id="hero">
+        <div class="hero-backdrop hero-backdrop-a" aria-hidden="true"></div>
+        <div class="hero-backdrop hero-backdrop-b" aria-hidden="true"></div>
+        <div class="hero-trailer-layer" id="hero-trailer-layer" aria-hidden="true">
+            <div id="hero-trailer-player"></div>
+        </div>
         <div class="hero-vignette"></div>
         <div class="hero-bottom-fade"></div>
+        <button class="hero-trailer-toggle" id="hero-trailer-toggle" type="button" hidden
+            aria-label="Unmute hero trailer" aria-pressed="true" title="Unmute hero trailer">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M11 5 6 9H3v6h3l5 4V5z" />
+                <line x1="17" y1="9" x2="23" y2="15" />
+                <line x1="23" y1="9" x2="17" y2="15" />
+            </svg>
+        </button>
         <div class="hero-content">
             <div class="hero-title-area">
                 <div class="hero-content-type" id="hero-badge">
@@ -284,20 +315,22 @@
                     </svg>
                     <span>Play</span>
                 </button>
-                <button class="btn-hero btn-gray" id="hero-info-btn">
-                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <button class="circle-action hero-circle" id="hero-list-btn" title="Add to My List" aria-label="Add to My List">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <line x1="12" y1="5" x2="12" y2="19" />
+                        <line x1="5" y1="12" x2="19" y2="12" />
+                    </svg>
+                </button>
+                <button class="circle-action hero-circle" id="hero-info-btn" title="More Info" aria-label="More Info">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                         <circle cx="12" cy="12" r="10" />
                         <line x1="12" y1="16" x2="12" y2="12" />
                         <line x1="12" y1="8" x2="12.01" y2="8" />
                     </svg>
-                    <span>More Info</span>
                 </button>
             </div>
         </div>
-        <div class="hero-age-rating" id="hero-age">
-            <div class="age-divider"></div>
-            <span class="age-text"></span>
-        </div>
+        <div class="hero-dots" id="hero-dots" role="group" aria-label="Featured titles"></div>
     </header>
 
     <section class="page-section search-page" id="search-page">

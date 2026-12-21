@@ -312,6 +312,9 @@ const appState = {
   page: "home",
   hero: null,
   heroRequest: 0,
+  heroPool: [],
+  heroPoolFromTaste: false,
+  heroIndex: -1,
   detailItem: null,
   detailSeason: null,
   trending: null,
@@ -582,7 +585,9 @@ function pickCertification(data, type) {
 
 
 function pickTrailer(data) {
-  const vids = (data?.videos?.results || []).filter((v) => v.site === "YouTube");
+  const vids = (data?.videos?.results || data?.results || []).filter(
+    (v) => v.site === "YouTube",
+  );
   const trailer =
     vids.find((v) => v.type === "Trailer" && v.official) ||
     vids.find((v) => v.type === "Trailer") ||
@@ -604,6 +609,7 @@ function norm(item, fallback) {
     title: item.title || item.name || "",
     type: mt,
     poster: item.poster_path ? `${IMG}/w500${item.poster_path}` : null,
+    posterLarge: item.poster_path ? `${IMG}/w780${item.poster_path}` : null,
     backdrop: item.backdrop_path ? `${IMG}/w1280${item.backdrop_path}` : null,
     backdropOriginal: item.backdrop_path
       ? `${IMG}/original${item.backdrop_path}`

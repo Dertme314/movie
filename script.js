@@ -128,6 +128,19 @@ function preserveViewportDuring(fn) {
 // Escape must only ever dismiss one layer: search UI, then nested modals,
 // then the player/detail underneath them.
 
+function collapseSearch() {
+  const sw = document.getElementById("search-wrapper");
+  const si = document.getElementById("search-input");
+  if (sw) sw.classList.remove("open", "has-text");
+  if (si) {
+    si.value = "";
+    si.blur();
+  }
+  clearTimeout(searchState.searchTimer);
+  clearTimeout(searchState.suggestTimer);
+  hideSuggestions();
+}
+
 function closeTopmostModal() {
   const suggestions = document.getElementById("search-suggestions");
   const searchWrap = document.getElementById("search-wrapper");
@@ -136,14 +149,8 @@ function closeTopmostModal() {
     return true;
   }
   if (searchWrap && searchWrap.classList.contains("open")) {
-    searchWrap.classList.remove("open", "has-text");
-    const input = document.getElementById("search-input");
-    if (input) {
-      input.value = "";
-      input.blur();
-    }
+    collapseSearch();
     doSearch("");
-    hideSuggestions();
     return true;
   }
   const layers = [
@@ -219,6 +226,7 @@ async function finishHomeBoot() {
 function renderHomeError() {
   const main = document.getElementById("main-rows");
   const hero = document.getElementById("hero");
+  stopHeroRotation();
   if (hero) {
     hero.classList.remove("is-loading");
     hero.style.display = "none";
@@ -426,6 +434,17 @@ function navTo(page, updateUrl = true, refreshHero = true) {
   document
     .querySelectorAll(".mobile-dropdown-item")
     .forEach((el) => el.classList.toggle("active", el.dataset.page === page));
+  const mobileMenuLabel = document.getElementById("mobile-menu-label");
+  if (mobileMenuLabel) {
+    const MOBILE_MENU_LABELS = {
+      home: "Home",
+      movies: "Movies",
+      tv: "TV Shows",
+      filter: "Genres",
+      mylist: "My List",
+    };
+    mobileMenuLabel.textContent = MOBILE_MENU_LABELS[page] || "Browse";
+  }
   document
     .querySelectorAll("#mobile-bottom-nav .mobile-nav-item[data-page]")
     .forEach((el) => el.classList.toggle("active", el.dataset.page === page));
@@ -433,6 +452,7 @@ function navTo(page, updateUrl = true, refreshHero = true) {
   if (page === "home") resetSearchState();
 
   document.getElementById("mobile-dropdown").classList.remove("open");
+  collapseSearch();
 
   const he = document.getElementById("hero"),
     mr = document.getElementById("main-rows");
@@ -658,13 +678,13 @@ function wireListeners() {
     sw.classList.toggle("open");
     if (sw.classList.contains("open")) setTimeout(() => si.focus(), 50);
     else {
-      si.value = "";
-      sw.classList.remove("has-text");
+      collapseSearch();
       doSearch("");
-      hideSuggestions();
     }
   };
   document.getElementById("search-clear").onclick = () => {
+    clearTimeout(searchState.searchTimer);
+    clearTimeout(searchState.suggestTimer);
     si.value = "";
     sw.classList.remove("has-text");
     doSearch("");
@@ -683,9 +703,11 @@ function wireListeners() {
     }
     searchState.suggestTimer = setTimeout(() => fetchSuggestions(val), 250);
     searchState.searchTimer = setTimeout(() => {
-      hideSuggestions();
-      addRecentSearch(val);
-      doSearch(val);
+      const q = si.value;
+      if (!q.trim()) return;
+      collapseSearch();
+      addRecentSearch(q);
+      doSearch(q);
     }, 8000);
   };
   si.onfocus = () => {
@@ -721,9 +743,14 @@ function wireListeners() {
       }
       clearTimeout(searchState.searchTimer);
       clearTimeout(searchState.suggestTimer);
-      hideSuggestions();
-      addRecentSearch(si.value);
-      doSearch(si.value);
+      const query = si.value.trim();
+      collapseSearch();
+      if (query) {
+        addRecentSearch(query);
+        doSearch(query);
+      } else {
+        doSearch("");
+      }
     }
   };
 
@@ -989,7 +1016,10 @@ function wireListeners() {
 
   document.addEventListener("click", (e) => {
     const searchWrap = document.getElementById("search-wrapper");
-    if (searchWrap && !searchWrap.contains(e.target)) hideSuggestions();
+    if (searchWrap && !searchWrap.contains(e.target)) {
+      if (searchWrap.classList.contains("open")) collapseSearch();
+      else hideSuggestions();
+    }
 
     const mobileFilterBtn = document.getElementById("mobile-filter-btn");
     if (
@@ -1564,6 +1594,7 @@ function openTrailer(key) {
   const ov = document.getElementById("trailer-overlay");
   const frame = document.getElementById("trailer-frame");
   if (!ov || !frame || !key) return;
+  stopHeroTrailerPreview();
   const trailerUrl = `https://www.youtube.com/watch?v=${encodeURIComponent(key)}`;
   if (location.protocol === "file:") {
     window.open(trailerUrl, "_blank", "noopener,noreferrer");
@@ -1584,6 +1615,7 @@ function closeTrailer() {
   ov.classList.remove("active");
   if (frame) frame.innerHTML = "";
   syncBodyScrollLock();
+  syncHeroTrailerPreview(appState.hero);
 }
 
 

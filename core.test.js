@@ -27,9 +27,40 @@ const context = {
   localStorage,
 };
 vm.runInNewContext(
-  `${source}\nglobalThis.releaseChecks = { isReleased, isUnreleased, playbackStatus, isPlaybackBlocked, unavailableMessage, saveProgress, getProgress, playerState, PROVIDERS };`,
+  `${source}\nglobalThis.releaseChecks = { isReleased, isUnreleased, playbackStatus, isPlaybackBlocked, unavailableMessage, saveProgress, getProgress, playerState, PROVIDERS, pickTrailer };`,
   context,
 );
+
+test("selects official YouTube trailers before other videos", () => {
+  const { pickTrailer } = context.releaseChecks;
+
+  assert.equal(
+    pickTrailer({
+      videos: {
+        results: [
+          { site: "YouTube", type: "Trailer", key: "unofficial" },
+          { site: "YouTube", type: "Trailer", official: true, key: "official" },
+          { site: "Vimeo", type: "Trailer", official: true, key: "other-site" },
+        ],
+      },
+    }),
+    "official",
+  );
+});
+
+test("selects trailers from a standalone videos response", () => {
+  const { pickTrailer } = context.releaseChecks;
+
+  assert.equal(
+    pickTrailer({
+      results: [
+        { site: "YouTube", type: "Teaser", key: "teaser" },
+        { site: "YouTube", type: "Trailer", key: "trailer" },
+      ],
+    }),
+    "trailer",
+  );
+});
 
 test("a past release date overrides an unreleased TMDB status", () => {
   const item = {
