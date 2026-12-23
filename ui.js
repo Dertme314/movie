@@ -1,4 +1,269 @@
 /* ui.js - skeletons, hero, rows/cards, search, detail, player */
+
+/* Chromium's device emulation draws out-of-process (cross-origin) iframes
+   with a viewport scaled by emulatedDPR / hostDPR, so YouTube trailers and
+   provider players render at 1/DPR size. A sandboxed srcdoc iframe is
+   site-isolated too, so a hidden probe detects the quirk without any network
+   request. When detected, the real iframe is enlarged so the embedded
+   document lays out at the intended CSS size. Under mobile-style emulation
+   the enlarged paint is also culled by the parent layout viewport, so while
+   a trailer or player is open a hidden absolute spacer widens the layout
+   viewport and the overlay itself is pinned to the visual viewport. */
+const crossOriginFrameState = {
+  scale: 1,
+  probe: null,
+  pending: 0,
+  theatreViewport: null,
+  resettingViewport: false,
+  syncTimer: 0,
+};
+const CROSS_ORIGIN_PROBE_SIZE = 300;
+const CROSS_ORIGIN_LAYOUT_EXPANDER_ID = "cross-origin-viewport-expander";
+const CROSS_ORIGIN_LAYOUT_BUFFER = 1.08;
+const CROSS_ORIGIN_THEATRE_PROPS = [
+  "--co-viewport-width",
+  "--co-viewport-height",
+  "--co-frame-width",
+  "--co-frame-height",
+];
+
+function crossOriginFrameScale() {
+  const scale = crossOriginFrameState.scale;
+  return scale > 0 && scale < 0.97 ? scale : 1;
+}
+
+function applyCrossOriginFrameFix(iframe) {
+  if (!iframe) return;
+  const scale = crossOriginFrameScale();
+  if (scale >= 1) {
+    iframe.style.removeProperty("width");
+    iframe.style.removeProperty("height");
+    return;
+  }
+  const percent = (100 / scale).toFixed(4) + "%";
+  iframe.style.width = percent;
+  iframe.style.height = percent;
+}
+
+function refreshCrossOriginFrameFixes() {
+  document
+    .querySelectorAll("#trailer-frame iframe, #player-frame iframe")
+    .forEach(applyCrossOriginFrameFix);
+  syncCrossOriginTheatre();
+}
+
+function setCrossOriginViewportProbeWidth(width) {
+  if (!Number.isFinite(width) || width <= 0) return;
+  const measured = width / CROSS_ORIGIN_PROBE_SIZE;
+  const dpr = Number(window.devicePixelRatio) || 1;
+  let next = 1;
+  if (measured < 0.97) {
+    // The quirk scales iframe viewports by exactly 1 / devicePixelRatio;
+    // falling back to the measured ratio keeps the fix safe if that changes.
+    next = dpr > 1.02 ? 1 / dpr : Math.max(0.1, measured);
+  }
+  if (Math.abs(next - crossOriginFrameState.scale) < 0.0005) return;
+  crossOriginFrameState.scale = next;
+  refreshCrossOriginFrameFixes();
+}
+
+function pingCrossOriginViewportProbe() {
+  const probe = crossOriginFrameState.probe;
+  if (!probe || !probe.contentWindow) return;
+  try {
+    probe.contentWindow.postMessage({ vkCrossOriginViewportPing: true }, "*");
+  } catch {}
+}
+
+function initCrossOriginViewportProbe() {
+  if (crossOriginFrameState.probe || !document.body) return;
+  const probe = document.createElement("iframe");
+  probe.id = "cross-origin-viewport-probe";
+  probe.tabIndex = -1;
+  probe.setAttribute("aria-hidden", "true");
+  probe.setAttribute("sandbox", "allow-scripts");
+  probe.style.cssText =
+    "position:fixed;left:-9999px;top:0;width:300px;height:150px;border:0;visibility:hidden;pointer-events:none;";
+  probe.srcdoc =
+    '<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><body><script>' +
+    "(function(){" +
+    "function send(){parent.postMessage({vkCrossOriginViewport:true,width:innerWidth},'*');}" +
+    "addEventListener('message',function(e){if(e.data&&e.data.vkCrossOriginViewportPing)send();});" +
+    "addEventListener('resize',send);" +
+    "send();setTimeout(send,120);" +
+    "})();" +
+    "<\/script>";
+  crossOriginFrameState.probe = probe;
+  window.addEventListener("message", (event) => {
+    if (event.source !== probe.contentWindow) return;
+    const data = event.data;
+    if (!data || data.vkCrossOriginViewport !== true) return;
+    setCrossOriginViewportProbeWidth(Number(data.width));
+  });
+  window.addEventListener(
+    "resize",
+    () => {
+      pingCrossOriginViewportProbe();
+      syncCrossOriginTheatre();
+    },
+    { passive: true },
+  );
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener("resize", syncCrossOriginTheatre, {
+      passive: true,
+    });
+  }
+  document.body.appendChild(probe);
+}
+
+function activeCrossOriginTheatreOverlay() {
+  const trailer = document.getElementById("trailer-overlay");
+  if (trailer && trailer.classList.contains("active")) return trailer;
+  const player = document.getElementById("player-overlay");
+  if (player && player.classList.contains("active")) return player;
+  return null;
+}
+
+function clearCrossOriginTheatreOverlay(overlay) {
+  if (!overlay) return;
+  overlay.classList.remove("cross-origin-theatre");
+  CROSS_ORIGIN_THEATRE_PROPS.forEach((prop) => {
+    overlay.style.removeProperty(prop);
+  });
+}
+
+function removeCrossOriginLayoutExpander() {
+  const expander = document.getElementById(CROSS_ORIGIN_LAYOUT_EXPANDER_ID);
+  if (expander) expander.remove();
+}
+
+function resetCrossOriginVisualViewport() {
+  // Changing device metrics while the layout expander is active can leave
+  // the emulated visual viewport zoomed to the previous orientation. Briefly
+  // tightening then restoring the viewport meta forces it back to scale 1.
+  const meta = document.querySelector('meta[name="viewport"]');
+  if (!meta) return;
+  const content = meta.getAttribute("content");
+  meta.setAttribute(
+    "content",
+    "width=device-width, initial-scale=1, maximum-scale=1",
+  );
+  void document.documentElement.offsetWidth;
+  meta.setAttribute("content", content);
+}
+
+function scheduleCrossOriginTheatreSync() {
+  if (crossOriginFrameState.syncTimer) {
+    clearTimeout(crossOriginFrameState.syncTimer);
+  }
+  crossOriginFrameState.syncTimer = setTimeout(() => {
+    crossOriginFrameState.syncTimer = 0;
+    crossOriginFrameState.resettingViewport = false;
+    syncCrossOriginTheatre();
+  }, 80);
+}
+
+function syncCrossOriginTheatre() {
+  if (crossOriginFrameState.resettingViewport) return;
+  const target =
+    crossOriginFrameScale() < 1 ? activeCrossOriginTheatreOverlay() : null;
+  document.querySelectorAll(".cross-origin-theatre").forEach((overlay) => {
+    if (overlay !== target) clearCrossOriginTheatreOverlay(overlay);
+  });
+  if (!target || !document.body) {
+    removeCrossOriginLayoutExpander();
+    crossOriginFrameState.theatreViewport = null;
+    return;
+  }
+
+  const viewport = window.visualViewport;
+  const vw = viewport ? viewport.width : window.innerWidth;
+  const vh = viewport ? viewport.height : window.innerHeight;
+  if (!(vw > 0) || !(vh > 0)) return;
+
+  let expander = document.getElementById(CROSS_ORIGIN_LAYOUT_EXPANDER_ID);
+  const lastViewport = crossOriginFrameState.theatreViewport;
+  if (
+    expander &&
+    lastViewport &&
+    (Math.abs(lastViewport.width - vw) > 0.5 ||
+      Math.abs(lastViewport.height - vh) > 0.5)
+  ) {
+    // The screen changed while the expander was active. Drop it, let the
+    // emulated viewport settle back to scale 1, then rebuild for the new size.
+    expander.remove();
+    crossOriginFrameState.theatreViewport = null;
+    crossOriginFrameState.resettingViewport = true;
+    resetCrossOriginVisualViewport();
+    scheduleCrossOriginTheatreSync();
+    return;
+  }
+
+  // The compositor culls the enlarged out-of-process frame against the
+  // layout viewport; widening it past the painted width removes the crop.
+  const dpr = Number(window.devicePixelRatio) || 1;
+  const layoutWidth = Math.max(
+    1,
+    Math.ceil(vw * dpr * CROSS_ORIGIN_LAYOUT_BUFFER),
+  );
+  if (!expander) {
+    const previousInnerWidth = window.innerWidth;
+    expander = document.createElement("div");
+    expander.id = CROSS_ORIGIN_LAYOUT_EXPANDER_ID;
+    expander.setAttribute("aria-hidden", "true");
+    expander.style.cssText =
+      "position:absolute;left:0;top:0;height:1px;opacity:0;pointer-events:none;z-index:-2147483647;";
+    expander.style.width = layoutWidth + "px";
+    document.body.appendChild(expander);
+    void document.documentElement.offsetWidth;
+    if (window.innerWidth <= previousInnerWidth + 1) {
+      // Layout viewport expansion only applies to mobile-style emulation.
+      expander.remove();
+      crossOriginFrameState.theatreViewport = null;
+      clearCrossOriginTheatreOverlay(target);
+      return;
+    }
+  } else {
+    const width = layoutWidth + "px";
+    if (expander.style.width !== width) {
+      expander.style.width = width;
+      void document.documentElement.offsetWidth;
+    }
+    if (window.innerWidth <= vw + 1) {
+      removeCrossOriginLayoutExpander();
+      crossOriginFrameState.theatreViewport = null;
+      clearCrossOriginTheatreOverlay(target);
+      return;
+    }
+  }
+
+  crossOriginFrameState.theatreViewport = { width: vw, height: vh };
+  const frameWidth = Math.min(vw, (vh * 16) / 9);
+  const frameHeight = (frameWidth * 9) / 16;
+  target.classList.add("cross-origin-theatre");
+  target.style.setProperty("--co-viewport-width", vw + "px");
+  target.style.setProperty("--co-viewport-height", vh + "px");
+  target.style.setProperty("--co-frame-width", frameWidth + "px");
+  target.style.setProperty("--co-frame-height", frameHeight + "px");
+}
+
+function ensureCrossOriginViewportProbe() {
+  initCrossOriginViewportProbe();
+  pingCrossOriginViewportProbe();
+}
+
+
+function resetResultControls() {
+  searchState.type = "all";
+  searchState.sort = "rating";
+  const sortSelect = document.getElementById("result-sort");
+  if (sortSelect) sortSelect.value = "rating";
+  document.querySelectorAll("#result-type button").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.type === "all");
+  });
+}
+
+
 function resetSearchState() {
   clearTimeout(searchState.searchTimer);
   clearTimeout(searchState.suggestTimer);
@@ -9,18 +274,15 @@ function resetSearchState() {
   searchState.page = 1;
   searchState.filterPaging = 1;
   searchState.items = [];
-  searchState.type = "all";
-  searchState.sort = "rating";
+  resetResultControls();
   searchState.fetchingMore = false;
-
-  const sortSelect = document.getElementById("result-sort");
-  if (sortSelect) sortSelect.value = "rating";
-  document.querySelectorAll("#result-type button").forEach((btn) => {
-    btn.classList.toggle("active", btn.dataset.type === "all");
-  });
+  searchState.hasMore = true;
+  searchState.requestId++;
 
   const sentinel = document.getElementById("infinite-scroll-sentinel");
   if (sentinel) sentinel.style.display = "";
+  const loader = document.getElementById("search-loading");
+  if (loader) loader.classList.remove("active");
 }
 
 
@@ -68,43 +330,114 @@ function cyclePlayerSource(reloadIfPlaying = true) {
       playerState.current.expectedResume = resumeAt;
       playerState.current.userSeeked = false;
       frame.innerHTML = `<iframe src="${url}" allow="encrypted-media; autoplay *; fullscreen *; picture-in-picture" allowfullscreen></iframe>`;
+      ensureCrossOriginViewportProbe();
+      applyCrossOriginFrameFix(frame.querySelector("iframe"));
+      syncCrossOriginTheatre();
       playerState.ignoreMessages = false;
     }
   }
 }
 
 
+function countVisibleResults(items) {
+  return (items || []).filter(
+    (i) => searchState.type === "all" || i.type === searchState.type,
+  ).length;
+}
+
+
+function setResultSentinel() {
+  const sentinel = document.getElementById("infinite-scroll-sentinel");
+  if (!sentinel) return;
+  const sp = document.getElementById("search-page");
+  const active = Boolean(sp && sp.classList.contains("active"));
+  const show =
+    active &&
+    searchState.hasMore !== false &&
+    countVisibleResults(searchState.items) > 0;
+  sentinel.style.display = show ? "" : "none";
+}
+
+
+function maybeLoadNextPage() {
+  if (searchState.fetchingMore || searchState.hasMore === false) return;
+  const sp = document.getElementById("search-page");
+  if (!sp || !sp.classList.contains("active")) return;
+  const sentinel = document.getElementById("infinite-scroll-sentinel");
+  if (!sentinel || sentinel.style.display === "none") return;
+  if (sentinel.getBoundingClientRect().top <= window.innerHeight + 500) {
+    loadNextPage();
+  }
+}
+
+
+function scheduleInfiniteCheck() {
+  if (typeof requestAnimationFrame === "function") {
+    requestAnimationFrame(() => maybeLoadNextPage());
+  }
+}
+
+
 async function loadNextPage() {
   const sp = document.getElementById("search-page");
-  if (!sp.classList.contains("active")) return;
+  if (
+    !sp ||
+    !sp.classList.contains("active") ||
+    searchState.fetchingMore ||
+    searchState.hasMore === false
+  )
+    return;
 
+  const requestId = searchState.requestId;
+  const visibleBefore = countVisibleResults(searchState.items);
   searchState.fetchingMore = true;
   const loader = document.getElementById("search-loading");
   loader.classList.add("active");
 
   try {
     let results = [];
+    let nextPage = 1;
+    let totalPages = Infinity;
+
     if (searchState.filter) {
-      searchState.filterPaging++;
-      const params = { with_genres: searchState.filter.id, page: searchState.filterPaging };
-      if (searchState.filter.name === "Anime") params.with_original_language = "ja";
+      nextPage = searchState.filterPaging + 1;
+      const extra = { page: nextPage };
+      if (searchState.filter.name === "Anime")
+        extra.with_original_language = "ja";
+      // Movie and TV endpoints need their own genre ids (see genreTargets).
+      const targets = genreTargets(searchState.filter.id);
       const [m, t] = await Promise.all([
-        tmdb("/discover/movie", params),
-        tmdb("/discover/tv", params),
+        targets.movieId
+          ? tmdb("/discover/movie", {
+              ...extra,
+              with_genres: targets.movieId,
+            })
+          : Promise.resolve({ results: [], total_pages: 0 }),
+        targets.tvId
+          ? tmdb("/discover/tv", { ...extra, with_genres: targets.tvId })
+          : Promise.resolve({ results: [], total_pages: 0 }),
       ]);
+      if (requestId !== searchState.requestId) return;
+      searchState.filterPaging = nextPage;
+      totalPages = Math.max(m.total_pages || 0, t.total_pages || 0) || Infinity;
       results = [
         ...(m.results || []).map((r) => norm(r, "movie")),
         ...(t.results || []).map((r) => norm(r, "tv")),
-      ];
+      ].filter(Boolean);
     } else if (searchState.query) {
-      searchState.page++;
+      nextPage = searchState.page + 1;
       // Page 1 uses /search/multi, so later pages must too. Mixing per-type
       // endpoints here would skip items from the first mixed page.
       const data = await tmdb("/search/multi", {
         query: searchState.query,
-        page: searchState.page,
+        page: nextPage,
       });
+      if (requestId !== searchState.requestId) return;
+      searchState.page = nextPage;
+      totalPages = data.total_pages || 0;
       results = (data.results || []).map((r) => norm(r)).filter(Boolean);
+    } else {
+      return;
     }
 
     const items = results.filter((i) => i && i.poster);
@@ -112,17 +445,26 @@ async function loadNextPage() {
     searchState.items = searchState.items.concat(
       items.filter((i) => !seen.has(`${i.type}_${i.id}`)),
     );
-    renderResultGrid();
 
-    if (results.length === 0) {
-      document.getElementById("infinite-scroll-sentinel").style.display =
-        "none";
+    let hasMore = results.length > 0 && nextPage < totalPages;
+    // If a full page added nothing for the selected type, stop paging so a
+    // movie-only genre under "Shows" doesn't fetch hundreds of useless pages.
+    if (
+      hasMore &&
+      countVisibleResults(searchState.items) <= visibleBefore
+    ) {
+      hasMore = false;
     }
+    searchState.hasMore = hasMore;
+    renderResultGrid();
   } catch (e) {
     console.error("Paging error", e);
   } finally {
-    searchState.fetchingMore = false;
-    loader.classList.remove("active");
+    if (requestId === searchState.requestId) {
+      searchState.fetchingMore = false;
+      loader.classList.remove("active");
+      if (searchState.hasMore !== false) scheduleInfiniteCheck();
+    }
   }
 }
 
@@ -693,10 +1035,18 @@ function loadYouTubeIframeApi() {
 }
 
 
+function isMobileHeroViewport() {
+  return Boolean(
+    window.matchMedia && window.matchMedia("(max-width: 768px)").matches,
+  );
+}
+
+
 function heroTrailerAllowed() {
   return (
     document.visibilityState !== "hidden" &&
     heroInView &&
+    !isMobileHeroViewport() &&
     !prefersReducedMotion() &&
     location.protocol !== "file:" &&
     !document.querySelector(
@@ -995,6 +1345,17 @@ function initHeroCarouselControls() {
     scheduleHeroRotation();
     syncHeroTrailerPreview(appState.hero);
   });
+  if (window.matchMedia) {
+    const mobileHeroQuery = window.matchMedia("(max-width: 768px)");
+    const onHeroViewportChange = () => {
+      if (!heroTrailerAllowed()) stopHeroTrailerPreview();
+      syncHeroTrailerPreview(appState.hero);
+    };
+    if (mobileHeroQuery.addEventListener)
+      mobileHeroQuery.addEventListener("change", onHeroViewportChange);
+    else if (mobileHeroQuery.addListener)
+      mobileHeroQuery.addListener(onHeroViewportChange);
+  }
   if ("IntersectionObserver" in window) {
     new IntersectionObserver(
       (entries) => {
@@ -1489,9 +1850,202 @@ async function fetchRelated(item) {
 }
 
 
+let detailSwipe = null;
+let detailSwipeBound = false;
+let detailSwipeMovedAt = 0;
+let detailSwipeResetTimer = null;
+let detailSwipeCloseTimer = null;
+
+
+function clearDetailSwipeStyles() {
+  if (detailSwipeResetTimer) {
+    clearTimeout(detailSwipeResetTimer);
+    detailSwipeResetTimer = null;
+  }
+  if (detailSwipeCloseTimer) {
+    clearTimeout(detailSwipeCloseTimer);
+    detailSwipeCloseTimer = null;
+  }
+  detailSwipe = null;
+  const modal = document.getElementById("detail-modal");
+  const overlay = document.getElementById("detail-overlay");
+  if (modal) {
+    modal.style.transition = "";
+    modal.style.transform = "";
+    modal.style.willChange = "";
+  }
+  if (overlay) {
+    overlay.style.transition = "";
+  }
+}
+
+
+function settleDetailSheet(overlay, modal) {
+  modal.style.transition = "transform .28s cubic-bezier(.22, 1, .36, 1)";
+  modal.style.transform = "translateY(0)";
+  if (overlay) overlay.style.transition = "none";
+  if (detailSwipeResetTimer) clearTimeout(detailSwipeResetTimer);
+  detailSwipeResetTimer = setTimeout(() => {
+    detailSwipeResetTimer = null;
+    if (detailSwipe) return;
+    modal.style.transition = "";
+    modal.style.transform = "";
+    modal.style.willChange = "";
+    if (overlay) overlay.style.transition = "";
+  }, 320);
+}
+
+
+function dismissDetailSheet(overlay, modal) {
+  modal.style.transition = "transform .24s cubic-bezier(.4, 0, .2, 1)";
+  modal.style.transform = "translateY(110%)";
+  if (overlay) overlay.style.transition = "none";
+  if (detailSwipeCloseTimer) clearTimeout(detailSwipeCloseTimer);
+  detailSwipeCloseTimer = setTimeout(() => {
+    detailSwipeCloseTimer = null;
+    detailSwipe = null;
+    if (appState.detailItem) closeDetail();
+    else {
+      const modalEl = document.getElementById("detail-modal");
+      if (modalEl) {
+        modalEl.style.transition = "";
+        modalEl.style.transform = "";
+        modalEl.style.willChange = "";
+      }
+      if (overlay) overlay.style.transition = "";
+    }
+  }, 230);
+}
+
+
+function initDetailSwipeDismiss() {
+  if (detailSwipeBound) return;
+  const overlay = document.getElementById("detail-overlay");
+  const modal = document.getElementById("detail-modal");
+  if (!overlay || !modal) return;
+  detailSwipeBound = true;
+
+  modal.addEventListener(
+    "touchstart",
+    (event) => {
+      if (
+        !overlay.classList.contains("active") ||
+        detailSwipeCloseTimer ||
+        event.touches.length !== 1 ||
+        modal.scrollTop > 0
+      ) {
+        detailSwipe = null;
+        return;
+      }
+      if (detailSwipeResetTimer) {
+        clearTimeout(detailSwipeResetTimer);
+        detailSwipeResetTimer = null;
+      }
+      const touch = event.touches[0];
+      detailSwipe = {
+        startX: touch.clientX,
+        startY: touch.clientY,
+        lastY: touch.clientY,
+        lastTime: performance.now(),
+        velocity: 0,
+        distance: 0,
+        dragging: false,
+      };
+      if (modal.style.transition || modal.style.transform) {
+        modal.style.transition = "";
+        modal.style.transform = "";
+        modal.style.willChange = "";
+      }
+      overlay.style.transition = "";
+    },
+    { passive: true },
+  );
+
+  modal.addEventListener(
+    "touchmove",
+    (event) => {
+      const drag = detailSwipe;
+      if (!drag) return;
+      if (event.touches.length !== 1) {
+        detailSwipe = null;
+        if (drag.dragging) settleDetailSheet(overlay, modal);
+        return;
+      }
+      const touch = event.touches[0];
+      const dx = touch.clientX - drag.startX;
+      const dy = touch.clientY - drag.startY;
+      if (!drag.dragging) {
+        // Horizontal intent or an upward swipe: let the browser handle it.
+        if (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy)) {
+          detailSwipe = null;
+          return;
+        }
+        if (dy < -8 || modal.scrollTop > 0) {
+          detailSwipe = null;
+          return;
+        }
+        if (dy < 8 || Math.abs(dx) > dy * 1.1) return;
+        drag.dragging = true;
+        modal.style.transition = "none";
+        modal.style.willChange = "transform";
+        overlay.style.transition = "none";
+      }
+      if (event.cancelable) event.preventDefault();
+      const now = performance.now();
+      const dt = now - drag.lastTime;
+      if (dt > 0) {
+        const instant = (touch.clientY - drag.lastY) / dt;
+        drag.velocity = drag.velocity
+          ? drag.velocity * 0.6 + instant * 0.4
+          : instant;
+      }
+      drag.lastY = touch.clientY;
+      drag.lastTime = now;
+      drag.distance = Math.max(0, dy);
+      modal.style.transform = `translateY(${drag.distance}px)`;
+    },
+    { passive: false },
+  );
+
+  const finishDrag = (cancelled) => {
+    const drag = detailSwipe;
+    detailSwipe = null;
+    if (!drag || !drag.dragging) return;
+    detailSwipeMovedAt = performance.now();
+    const idle = performance.now() - drag.lastTime;
+    const velocity = idle > 90 ? 0 : drag.velocity;
+    const threshold = Math.min(110, Math.max(72, modal.offsetHeight * 0.2));
+    const shouldDismiss =
+      !cancelled &&
+      (drag.distance >= threshold ||
+        (velocity > 0.55 && drag.distance > 24));
+    if (shouldDismiss) dismissDetailSheet(overlay, modal);
+    else settleDetailSheet(overlay, modal);
+  };
+  modal.addEventListener("touchend", () => finishDrag(false), { passive: true });
+  modal.addEventListener("touchcancel", () => finishDrag(true), {
+    passive: true,
+  });
+
+  // A drag that ends over a button should not also activate that button.
+  modal.addEventListener(
+    "click",
+    (event) => {
+      if (performance.now() - detailSwipeMovedAt < 400) {
+        detailSwipeMovedAt = 0;
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    },
+    true,
+  );
+}
+
+
 async function openDetail(item, updateUrl = true, focusEl = null) {
   if (!item) return;
   stopHeroTrailerPreview();
+  clearDetailSwipeStyles();
   const requestId = ++uiState.detailRequest;
   if (uiState.detailSwitchTimer) {
     clearTimeout(uiState.detailSwitchTimer);
@@ -1572,7 +2126,7 @@ async function openDetail(item, updateUrl = true, focusEl = null) {
   document.getElementById("about-details").innerHTML = "";
 
   ov.classList.add("active");
-  document.body.style.overflow = "hidden";
+  syncBodyScrollLock();
   ov.scrollTop = 0;
   document.querySelector(".detail-modal")?.scrollTo(0, 0);
 
@@ -1754,7 +2308,9 @@ function closeDetail(updateUrl = true) {
   }
   // Invalidate any in-flight detail/episode fetch before tearing down state.
   uiState.detailRequest++;
-  document.getElementById("detail-overlay").classList.remove("active");
+  const detailOverlay = document.getElementById("detail-overlay");
+  detailOverlay.classList.remove("active");
+  clearDetailSwipeStyles();
   syncHeroTrailerPreview(appState.hero);
   syncBodyScrollLock();
   appState.detailItem = null;
@@ -2000,6 +2556,9 @@ function playContent(item, season, episode, updateUrl = true) {
     if (!frame) return;
     playerState.ignoreMessages = false;
     frame.innerHTML = `<iframe src="${url}" allow="encrypted-media; autoplay *; fullscreen *; picture-in-picture" allowfullscreen></iframe>`;
+    ensureCrossOriginViewportProbe();
+    applyCrossOriginFrameFix(frame.querySelector("iframe"));
+    syncCrossOriginTheatre();
   }, 150);
 
   const quickText = document.getElementById("player-quick-source-text");
@@ -2012,7 +2571,7 @@ function playContent(item, season, episode, updateUrl = true) {
   }
 
   document.getElementById("player-overlay").classList.add("active");
-  document.body.style.overflow = "hidden";
+  syncBodyScrollLock();
 }
 
 
@@ -2040,6 +2599,7 @@ function closePlayer(updateUrl = true) {
   playerState.ignoreMessages = true;
   destroyPlayerFrame();
   document.getElementById("player-overlay").classList.remove("active");
+  syncCrossOriginTheatre();
   syncHeroTrailerPreview(appState.hero);
   syncBodyScrollLock();
   preserveViewportDuring(() => buildContinueRow());
@@ -2065,11 +2625,20 @@ async function applyFilter(genreId, genreName) {
   const mr = document.getElementById("main-rows");
   const he = document.getElementById("hero");
   const ml = document.getElementById("mylist-page");
+  const grid = document.getElementById("search-grid");
+  const loader = document.getElementById("search-loading");
 
+  const requestId = ++searchState.requestId;
+  searchState.fetchingMore = false;
+  searchState.hasMore = true;
   searchState.filter = { id: genreId, name: genreName };
   searchState.filterPaging = 1;
   searchState.query = "";
-  document.getElementById("infinite-scroll-sentinel").style.display = "block";
+  searchState.items = [];
+  resetResultControls();
+  if (loader) loader.classList.remove("active");
+  const sentinel = document.getElementById("infinite-scroll-sentinel");
+  if (sentinel) sentinel.style.display = "none";
   navTo("filter", false);
 
   he.style.display = "none";
@@ -2080,17 +2649,25 @@ async function applyFilter(genreId, genreName) {
 
   document.getElementById("search-heading").innerHTML =
     `Movies & Shows: <span>${escapeHtml(genreName)}</span>`;
-  const grid = document.getElementById("search-grid");
   renderGridSkeleton(grid);
 
   try {
-    const params = { with_genres: genreId };
-    if (genreName === "Anime") params.with_original_language = "ja";
-
+    const extra = {};
+    if (genreName === "Anime") extra.with_original_language = "ja";
+    // Movie and TV endpoints need their own genre ids (see genreTargets).
+    const targets = genreTargets(genreId);
     const [m, t] = await Promise.all([
-      tmdb("/discover/movie", params),
-      tmdb("/discover/tv", params),
+      targets.movieId
+        ? tmdb("/discover/movie", {
+            ...extra,
+            with_genres: targets.movieId,
+          })
+        : Promise.resolve({ results: [], total_pages: 0 }),
+      targets.tvId
+        ? tmdb("/discover/tv", { ...extra, with_genres: targets.tvId })
+        : Promise.resolve({ results: [], total_pages: 0 }),
     ]);
+    if (requestId !== searchState.requestId) return;
     const items = [
       ...(m.results || []).map((r) => norm(r, "movie")),
       ...(t.results || []).map((r) => norm(r, "tv")),
@@ -2098,13 +2675,20 @@ async function applyFilter(genreId, genreName) {
 
     if (!items.length) {
       searchState.items = [];
+      searchState.hasMore = false;
       grid.innerHTML =
         '<div class="empty-state" style="grid-column: 1 / -1;"><svg width="60" height="60" viewBox="0 0 24 24" fill="none" stroke="#555" stroke-width="1"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3" /></svg><h3>No matches found</h3><p>Try selecting a different genre.</p><button class="btn-hero btn-white" style="margin-top: 20px;" onclick="navTo(\'home\')">Browse Home</button></div>';
+      setResultSentinel();
       return;
     }
+    const totalPages = Math.max(m.total_pages || 0, t.total_pages || 0);
     searchState.items = items;
+    searchState.hasMore = totalPages > 1;
     renderResultGrid();
   } catch (e) {
+    if (requestId !== searchState.requestId) return;
+    searchState.hasMore = false;
+    setResultSentinel();
     grid.innerHTML = `<div style="grid-column: 1 / -1;">${errorMarkup(
       "Something went wrong",
       "We couldn't load this genre. Try again.",
@@ -2140,9 +2724,12 @@ function renderResultGrid() {
           ? "movies"
           : "titles";
     grid.innerHTML = `<div class="empty-state" style="grid-column: 1 / -1;"><h3>No ${label} here</h3><p>Try a different filter or sort.</p></div>`;
+    setResultSentinel();
     return;
   }
   items.forEach((i) => grid.appendChild(makeCard(i)));
+  setResultSentinel();
+  scheduleInfiniteCheck();
 }
 
 
@@ -2151,6 +2738,8 @@ async function doSearch(q) {
   const mr = document.getElementById("main-rows");
   const he = document.getElementById("hero");
   const ml = document.getElementById("mylist-page");
+  const grid = document.getElementById("search-grid");
+  const loader = document.getElementById("search-loading");
 
   if (!q.trim()) {
     sp.classList.remove("active");
@@ -2158,13 +2747,21 @@ async function doSearch(q) {
     mr.style.display = "";
     he.style.display = "";
     resetSearchState();
+    setResultSentinel();
     setPageTitle();
     return;
   }
+  const requestId = ++searchState.requestId;
+  searchState.fetchingMore = false;
+  searchState.hasMore = true;
+  searchState.items = [];
   searchState.query = q;
   searchState.page = 1;
   searchState.filter = null;
-  document.getElementById("infinite-scroll-sentinel").style.display = "block";
+  resetResultControls();
+  if (loader) loader.classList.remove("active");
+  const sentinel = document.getElementById("infinite-scroll-sentinel");
+  if (sentinel) sentinel.style.display = "none";
   he.style.display = "none";
   mr.style.display = "none";
   ml.classList.remove("active");
@@ -2173,23 +2770,29 @@ async function doSearch(q) {
 
   document.getElementById("search-heading").innerHTML =
     `Search results for "<span>${escapeHtml(q)}</span>"`;
-  const grid = document.getElementById("search-grid");
   renderGridSkeleton(grid);
 
   try {
     const data = await tmdb("/search/multi", { query: q });
+    if (requestId !== searchState.requestId) return;
     const items = (data.results || [])
       .map((r) => norm(r))
       .filter((i) => i && i.poster);
     if (!items.length) {
       searchState.items = [];
+      searchState.hasMore = false;
       grid.innerHTML =
         '<div class="empty-state" style="grid-column: 1 / -1;"><svg width="60" height="60" viewBox="0 0 24 24" fill="none" stroke="#555" stroke-width="1"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg><h3>No results found</h3><p>Try adjusting your search query.</p><button class="btn-hero btn-white" style="margin-top: 20px;" onclick="document.getElementById(\'search-clear\').click()">Clear Search</button></div>';
+      setResultSentinel();
       return;
     }
     searchState.items = items;
+    searchState.hasMore = (data.total_pages || 1) > 1;
     renderResultGrid();
   } catch (e) {
+    if (requestId !== searchState.requestId) return;
+    searchState.hasMore = false;
+    setResultSentinel();
     grid.innerHTML = `<div style="grid-column: 1 / -1;">${errorMarkup(
       "Something went wrong",
       "We couldn't finish this search. Try again.",

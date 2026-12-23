@@ -10,6 +10,7 @@ html {
     scroll-behavior: smooth;
     -webkit-tap-highlight-color: transparent;
     overflow-x: hidden;
+    overscroll-behavior: none;
     width: 100%;
     --vh: 1vh;
     --safe-top: env(safe-area-inset-top, 0px);
@@ -22,7 +23,9 @@ body {
     font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
     background: #141414;
     color: #fff;
-    overflow-x: hidden;
+    /* clip (not hidden) so body never becomes a scroll container that can
+       swallow wheel events instead of chaining them to the page scroller. */
+    overflow-x: clip;
     width: 100%;
     min-height: 100vh;
     min-height: 100dvh;
@@ -1279,9 +1282,9 @@ img {
     width: 900px;
     max-width: calc(100vw - 40px);
     padding: 0;
+    overflow: visible;
     background: #050505;
     border-color: rgba(255, 255, 255, .08);
-    overflow: hidden;
 }
 
 #trailer-overlay {
@@ -1292,6 +1295,7 @@ img {
     position: relative;
     width: 100%;
     aspect-ratio: 16 / 9;
+    overflow: visible;
     background: #000;
 }
 
@@ -1301,6 +1305,55 @@ img {
     width: 100%;
     height: 100%;
     border: 0;
+}
+
+/* While the cross-origin device-emulation workaround is active the layout
+   viewport is temporarily widened, so fixed overlays are pinned to the
+   visual viewport with the exact sizes computed in ui.js. */
+#trailer-overlay.cross-origin-theatre {
+    padding: 0;
+    background: rgba(5, 5, 8, .64);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+}
+
+#trailer-overlay.cross-origin-theatre .sync-modal.trailer-modal {
+    position: fixed;
+    top: 0;
+    right: auto;
+    bottom: auto;
+    left: 0;
+    width: var(--co-viewport-width);
+    height: var(--co-viewport-height);
+    max-width: none;
+    max-height: none;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    overflow: visible;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transform: none;
+    transition: none;
+}
+
+#trailer-overlay.cross-origin-theatre .sync-modal.trailer-modal .trailer-frame {
+    width: var(--co-frame-width);
+    height: var(--co-frame-height);
+    max-width: none;
+    flex: 0 0 auto;
+    aspect-ratio: auto;
+    overflow: visible;
+    background: #000;
+}
+
+#player-overlay.cross-origin-theatre {
+    right: auto;
+    bottom: auto;
+    width: var(--co-viewport-width);
+    height: var(--co-viewport-height);
 }
 
 .trailer-modal .sync-close {
@@ -2555,8 +2608,6 @@ img {
     visibility: hidden;
     pointer-events: none;
     transition: opacity .35s, visibility 0s .35s;
-    backdrop-filter: blur(6px);
-    -webkit-backdrop-filter: blur(6px);
 }
 
 .detail-overlay.active {
@@ -3411,9 +3462,11 @@ img {
 }
 
 #player-frame {
+    position: relative;
     width: 100%;
     height: 100%;
     flex: 1;
+    overflow: hidden;
 }
 
 #player-frame iframe {
@@ -3919,6 +3972,13 @@ footer {
         height: 38px;
     }
 
+    /* Phones keep the poster/backdrop hero; in-hero YouTube previews are
+       desktop-only (see heroTrailerAllowed in ui.js). */
+    .hero-trailer-layer,
+    .hero-trailer-toggle {
+        display: none !important;
+    }
+
     .hero-dots {
         display: none;
     }
@@ -4100,7 +4160,9 @@ footer {
         justify-content: center;
     }
 
-    .sync-modal {
+    /* Sync/login/legal sheets rise from the bottom on phones. The trailer
+       dialog is excluded so it can stay centered and full-width. */
+    .sync-modal:not(.trailer-modal) {
         max-width: 100%;
         width: 100%;
         border-radius: 16px 16px 0 0;
@@ -4115,8 +4177,62 @@ footer {
         transform: translateY(100%);
     }
 
-    .sync-overlay.active .sync-modal {
+    .sync-overlay.active .sync-modal:not(.trailer-modal) {
         transform: translateY(0);
+    }
+
+    /* Full-screen trailer theatre on phones: the video stays 16:9 at the
+       largest size the viewport allows, centered over a dimmed, blurred view
+       of the page with the close button on the safe-area corner. */
+    #trailer-overlay {
+        padding: 0;
+        background: rgba(5, 5, 8, .64);
+        backdrop-filter: blur(14px);
+        -webkit-backdrop-filter: blur(14px);
+    }
+
+    .sync-modal.trailer-modal {
+        position: fixed;
+        top: 0;
+        right: 0;
+        bottom: 0;
+        left: 0;
+        width: 100%;
+        height: 100vh;
+        height: 100dvh;
+        max-width: none;
+        max-height: none;
+        padding: 0;
+        border: 0;
+        border-radius: 0;
+        background: transparent;
+        overflow: visible;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        transform: none;
+        transition: none;
+    }
+
+    .sync-overlay.active .sync-modal.trailer-modal {
+        transform: none;
+    }
+
+    .trailer-modal .trailer-frame {
+        width: min(100vw, 177.7778vh);
+        width: min(100vw, 177.7778dvh);
+        max-width: 100%;
+        flex: 0 0 auto;
+    }
+
+    .trailer-modal .sync-close {
+        position: absolute;
+        top: calc(12px + var(--safe-top));
+        right: calc(12px + var(--safe-right));
+        z-index: 5;
+        width: 44px;
+        height: 44px;
+        background: rgba(0, 0, 0, .62);
     }
 
     .page-section {

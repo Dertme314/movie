@@ -295,15 +295,31 @@ document.addEventListener("DOMContentLoaded", async () => {
 
 function setupInfiniteScroll() {
   const sentinel = document.getElementById("infinite-scroll-sentinel");
-  const observer = new IntersectionObserver(
-    (entries) => {
-      if (entries[0].isIntersecting && !searchState.fetchingMore) {
-        loadNextPage();
-      }
+  if (!sentinel) return;
+  if ("IntersectionObserver" in window) {
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) loadNextPage();
+      },
+      { rootMargin: "500px 0px" },
+    );
+    observer.observe(sentinel);
+  }
+  // Scroll fallback keeps paging responsive on mobile momentum scrolls where
+  // the observer only fires after the page settles.
+  let ticking = false;
+  window.addEventListener(
+    "scroll",
+    () => {
+      if (ticking) return;
+      ticking = true;
+      requestAnimationFrame(() => {
+        ticking = false;
+        maybeLoadNextPage();
+      });
     },
-    { rootMargin: "400px" },
+    { passive: true },
   );
-  observer.observe(sentinel);
 }
 
 
@@ -450,6 +466,13 @@ function navTo(page, updateUrl = true, refreshHero = true) {
     .forEach((el) => el.classList.toggle("active", el.dataset.page === page));
 
   if (page === "home") resetSearchState();
+  else if (page !== "filter") {
+    // Leaving results cancels any in-flight paging request.
+    searchState.requestId++;
+    searchState.fetchingMore = false;
+    const loader = document.getElementById("search-loading");
+    if (loader) loader.classList.remove("active");
+  }
 
   document.getElementById("mobile-dropdown").classList.remove("open");
   collapseSearch();
@@ -504,6 +527,7 @@ function makeInteractive(el) {
 
 function wireListeners() {
   wireCardDelegation();
+  ensureCrossOriginViewportProbe();
 
   function setVh() {
     const vh =
@@ -676,8 +700,12 @@ function wireListeners() {
     si = document.getElementById("search-input");
   document.getElementById("search-btn").onclick = () => {
     sw.classList.toggle("open");
-    if (sw.classList.contains("open")) setTimeout(() => si.focus(), 50);
-    else {
+    if (sw.classList.contains("open")) {
+      setTimeout(() => {
+        si.focus();
+        if (!si.value.trim()) showRecentSearches();
+      }, 50);
+    } else {
       collapseSearch();
       doSearch("");
     }
@@ -758,6 +786,7 @@ function wireListeners() {
   document.getElementById("detail-overlay").onclick = (e) => {
     if (e.target === e.currentTarget) closeDetail();
   };
+  initDetailSwipeDismiss();
 
   document.getElementById("player-back-btn").onclick = closePlayer;
 
@@ -1145,7 +1174,7 @@ function openMigrateModal(lock = true) {
     moveBtn.textContent = "Move my data";
   }
   ov.classList.add("active");
-  document.body.style.overflow = "hidden";
+  syncBodyScrollLock();
   if (lock) {
     ov.classList.remove("migrate-unlocked");
     runMigrateLock();
@@ -1549,6 +1578,8 @@ function syncBodyScrollLock() {
     const el = document.getElementById(id);
     return el && el.classList.contains("active");
   });
+  const root = document.documentElement;
+  root.style.overflow = locked ? "hidden" : "";
   document.body.style.overflow = locked ? "hidden" : "";
 }
 
@@ -1576,7 +1607,7 @@ function openSyncModal() {
   }
   switchSyncTab("export");
   ov.classList.add("active");
-  document.body.style.overflow = "hidden";
+  syncBodyScrollLock();
 }
 
 
@@ -1600,11 +1631,14 @@ function openTrailer(key) {
     window.open(trailerUrl, "_blank", "noopener,noreferrer");
     return;
   }
+  ensureCrossOriginViewportProbe();
   frame.innerHTML = `<iframe src="https://www.youtube-nocookie.com/embed/${encodeURIComponent(
     key,
   )}?autoplay=1&rel=0" title="Trailer" referrerpolicy="strict-origin-when-cross-origin" allow="accelerometer; autoplay; encrypted-media; picture-in-picture" allowfullscreen></iframe>`;
+  applyCrossOriginFrameFix(frame.querySelector("iframe"));
   ov.classList.add("active");
-  document.body.style.overflow = "hidden";
+  syncBodyScrollLock();
+  syncCrossOriginTheatre();
 }
 
 
@@ -1614,6 +1648,7 @@ function closeTrailer() {
   if (!ov) return;
   ov.classList.remove("active");
   if (frame) frame.innerHTML = "";
+  syncCrossOriginTheatre();
   syncBodyScrollLock();
   syncHeroTrailerPreview(appState.hero);
 }
@@ -1627,6 +1662,14 @@ function closeTrailer() {
   ov.onclick = (e) => {
     if (e.target === e.currentTarget) closeTrailer();
   };
+  const modal = ov.querySelector(".trailer-modal");
+  if (modal) {
+    // In mobile full-screen mode the empty letterbox around the video is
+    // part of the modal, so tapping it should dismiss like a backdrop.
+    modal.onclick = (e) => {
+      if (e.target === e.currentTarget) closeTrailer();
+    };
+  }
 })();
 
 
@@ -1634,7 +1677,7 @@ function openLegalModal() {
   const ov = document.getElementById("legal-overlay");
   if (!ov) return;
   ov.classList.add("active");
-  document.body.style.overflow = "hidden";
+  syncBodyScrollLock();
 }
 
 

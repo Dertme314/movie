@@ -53,10 +53,10 @@
                 <li class="nav-link active" data-page="home" tabindex="0" role="button">Home</li>
                 <li class="nav-link" data-page="movies" tabindex="0" role="button">Movies</li>
                 <li class="nav-link" data-page="tv" tabindex="0" role="button">TV Shows</li>
+                <li class="nav-link" data-page="mylist" tabindex="0" role="button"><span class="mylist-label">My List<span class="mylist-count hidden">0</span></span></li>
                 <li class="nav-link-dropdown" id="filter-wrapper">
                     <span class="nav-link" id="filter-btn" tabindex="0" role="button">Filter <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor" class="filter-caret"><path d="M7 10l5 5 5-5z" /></svg></span>
                 </li>
-                <li class="nav-link" data-page="mylist" tabindex="0" role="button"><span class="mylist-label">My List<span class="mylist-count hidden">0</span></span></li>
             </ul>
             <div class="nav-right">
             <div class="search-wrapper" id="search-wrapper">
@@ -232,13 +232,13 @@
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="7" width="20" height="15" rx="2" /><polyline points="17 2 12 7 7 2" /></svg>
             <span>TV Shows</span>
         </div>
-        <div class="mobile-dropdown-item" data-page="filter" tabindex="0" role="button">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3" /></svg>
-            <span>Genres</span>
-        </div>
         <div class="mobile-dropdown-item" data-page="mylist" tabindex="0" role="button">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" /></svg>
             <span class="mylist-label">My List<span class="mylist-count hidden">0</span></span>
+        </div>
+        <div class="mobile-dropdown-item" data-page="filter" tabindex="0" role="button">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3" /></svg>
+            <span>Genres</span>
         </div>
     </div>
 
@@ -266,17 +266,17 @@
             </svg>
             <span>Movies</span>
         </div>
-        <div class="bottom-nav-item mobile-nav-item" id="mobile-filter-btn" role="button" tabindex="0" aria-expanded="false" aria-controls="filter-dropdown">
-            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3" />
-            </svg>
-            <span>Genres</span>
-        </div>
         <div class="bottom-nav-item mobile-nav-item" data-page="mylist" tabindex="0" role="button">
             <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" />
             </svg>
             <span class="mylist-label">My List<span class="mylist-count hidden">0</span></span>
+        </div>
+        <div class="bottom-nav-item mobile-nav-item" id="mobile-filter-btn" role="button" tabindex="0" aria-expanded="false" aria-controls="filter-dropdown">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3" />
+            </svg>
+            <span>Genres</span>
         </div>
     </nav>
 

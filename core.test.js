@@ -27,7 +27,7 @@ const context = {
   localStorage,
 };
 vm.runInNewContext(
-  `${source}\nglobalThis.releaseChecks = { isReleased, isUnreleased, playbackStatus, isPlaybackBlocked, unavailableMessage, saveProgress, getProgress, playerState, PROVIDERS, pickTrailer };`,
+  `${source}\nglobalThis.releaseChecks = { isReleased, isUnreleased, playbackStatus, isPlaybackBlocked, unavailableMessage, saveProgress, getProgress, playerState, PROVIDERS, pickTrailer, genreTargets };`,
   context,
 );
 
@@ -134,6 +134,20 @@ test("saving a new TV episode does not reuse the previous episode progress", () 
 
   assert.equal(getProgress("show-1", "tv", 1, 1).currentTime, 120);
   assert.equal(getProgress("show-1", "tv", 1, 2).currentTime, 30);
+});
+
+test("genre ids resolve to the movie and TV endpoint equivalents", () => {
+  const { genreTargets } = context.releaseChecks;
+  const pairs = (id) => {
+    const t = genreTargets(id);
+    return `${t.movieId}/${t.tvId}`;
+  };
+  assert.equal(pairs(28), "28/10759");
+  assert.equal(pairs("10759"), "28/10759");
+  assert.equal(pairs(878), "878/10765");
+  assert.equal(pairs(12), "12/10759");
+  assert.equal(pairs(27), "27/null");
+  assert.equal(pairs(10764), "null/10764");
 });
 
 test("near-zero player updates do not overwrite a deep resume point", () => {

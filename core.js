@@ -306,6 +306,38 @@ const ROWS = [
 
 
 const GENRE_MAP = {};
+// TMDB uses different genre ids for some movie/TV equivalents (Action,
+// Adventure, Sci-Fi/Fantasy, War). Resolve the right id for each endpoint.
+const MOVIE_GENRE_IDS = new Set([
+  "12", "14", "16", "18", "27", "28", "35", "36", "37", "53", "80", "99",
+  "878", "9648", "10402", "10749", "10751", "10752", "10770",
+]);
+const TV_GENRE_IDS = new Set([
+  "16", "18", "35", "37", "80", "99", "9648", "10751", "10759", "10762",
+  "10763", "10764", "10765", "10766", "10767", "10768",
+]);
+const TV_GENRE_FOR_MOVIE = {
+  12: "10759", // Adventure
+  14: "10765", // Fantasy
+  28: "10759", // Action
+  878: "10765", // Science Fiction
+  10752: "10768", // War
+};
+const MOVIE_GENRE_FOR_TV = {
+  10759: "28", // Action & Adventure
+  10765: "878", // Sci-Fi & Fantasy
+  10768: "10752", // War & Politics
+};
+
+
+function genreTargets(genreId) {
+  const id = String(genreId);
+  const movieId = MOVIE_GENRE_IDS.has(id)
+    ? id
+    : MOVIE_GENRE_FOR_TV[id] || null;
+  const tvId = TV_GENRE_IDS.has(id) ? id : TV_GENRE_FOR_MOVIE[id] || null;
+  return { movieId, tvId };
+}
 
 
 const appState = {
@@ -333,6 +365,8 @@ const searchState = {
   type: "all",
   sort: "rating",
   fetchingMore: false,
+  hasMore: true,
+  requestId: 0,
 };
 
 
@@ -653,8 +687,15 @@ function buildFilterMenu() {
   );
   const uniqueGenres = [];
   const seenNames = new Set();
+  // TV genre names that duplicate a movie genre already in the menu.
+  const tvDuplicates = new Set([
+    "Action & Adventure",
+    "Sci-Fi & Fantasy",
+    "War & Politics",
+  ]);
   genres.forEach(([id, name]) => {
-    if (name === "Western" || name === "Westerns") return; // Skip Western
+    if (name === "Western" || name === "Westerns" || tvDuplicates.has(name))
+      return;
     if (!seenNames.has(name)) {
       seenNames.add(name);
       uniqueGenres.push({ id, name });
