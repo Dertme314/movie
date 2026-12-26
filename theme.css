@@ -1,0 +1,75 @@
+/*
+ * Dert design tokens.
+ * Loaded before style.css and by migrate-receiver.html so every surface
+ * speaks the same language: dark Inter base, glass overlays, one red.
+ */
+
+:root {
+    color-scheme: dark;
+
+    /* Typography */
+    --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    --font-mono: 'Courier New', monospace;
+    --fs-xs: .72rem;
+    --fs-sm: .8rem;
+    --fs-base: .9rem;
+    --fs-md: 1rem;
+    --fs-lg: 1.25rem;
+    --fs-xl: 1.6rem;
+    --fs-display: clamp(2rem, 5vw, 3.6rem);
+
+    /* Palette */
+    --bg: #141414;
+    --bg-deep: #08080b;
+    --text: #fff;
+    --text-dim: #b3b3b3;
+    --text-muted: #888;
+    --text-faint: #808080;
+    --accent: #e50914;
+    --accent-hi: #ff4d55;
+    --accent-soft: rgba(229, 9, 20, .16);
+    --accent-ring: rgba(229, 9, 20, .8);
+    --accent-text: linear-gradient(90deg, #ff3333, #e50914);
+    --accent-fill: linear-gradient(180deg, #f41b26, #d90a15);
+    --success: #46d369;
+    --warn: #f5c518;
+    --danger: #ff6b72;
+
+    /* Glass surface recipe (canonical: migrate modal / receiver card) */
+    --surface: linear-gradient(165deg, rgba(40, 40, 46, .62), rgba(14, 14, 18, .72));
+    --surface-solid: #181818;
+    --surface-chrome: rgba(15, 15, 20, .86);
+    --surface-chrome-solid: rgba(12, 12, 16, .94);
+    --surface-inset: rgba(0, 0, 0, .4);
+    --control-surface: rgba(255, 255, 255, .06);
+    --border: rgba(255, 255, 255, .12);
+    --border-soft: rgba(255, 255, 255, .08);
+    --border-strong: rgba(255, 255, 255, .2);
+    --glass: blur(24px) saturate(150%);
+    --sheen: linear-gradient(90deg, transparent, rgba(255, 255, 255, .55), transparent);
+
+    /* Multi-stop media masks fade artwork to transparent so it always melts
+       into the real surface behind it instead of a guessed hex colour. */
+    --media-mask-bottom: linear-gradient(180deg, #000 0%, #000 48%, rgba(0, 0, 0, .86) 62%, rgba(0, 0, 0, .56) 76%, rgba(0, 0, 0, .24) 89%, transparent 100%);
+    --media-mask-card: linear-gradient(180deg, #000 0%, #000 68%, rgba(0, 0, 0, .55) 88%, transparent 100%);
+
+    /* Controls sitting directly on artwork */
+    --control-bg: rgba(42, 42, 42, .6);
+    --control-border: rgba(255, 255, 255, .5);
+
+    /* Shape */
+    --r-sm: 6px;
+    --r-md: 10px;
+    --r-lg: 16px;
+    --r-pill: 9999px;
+
+    /* Depth */
+    --shadow-sm: 0 8px 24px rgba(0, 0, 0, .45);
+    --shadow-md: 0 16px 50px rgba(0, 0, 0, .6);
+    --shadow-lg: 0 24px 70px rgba(0, 0, 0, .55);
+
+    /* Motion */
+    --t-fast: .15s;
+    --t-med: .25s;
+    --ease: cubic-bezier(.2, .8, .2, 1);
+}
