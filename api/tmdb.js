@@ -67,6 +67,9 @@ const PARAM_VALIDATORS = {
   with_genres(value) {
     return /^\d{1,6}(?:,\d{1,6}){0,4}$/.test(value);
   },
+  without_genres(value) {
+    return /^\d{1,6}(?:,\d{1,6}){0,9}$/.test(value);
+  },
   with_original_language(value) {
     return /^[a-z]{2}$/.test(value);
   },

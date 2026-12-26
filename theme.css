@@ -1,8 +1,4 @@
-/*
- * Dert design tokens.
- * Loaded before style.css and by migrate-receiver.html so every surface
- * speaks the same language: dark Inter base, glass overlays, one red.
- */
+/* Dert design tokens. */
 
 :root {
     color-scheme: dark;
@@ -35,9 +31,12 @@
     --warn: #f5c518;
     --danger: #ff6b72;
 
-    /* Glass surface recipe (canonical: migrate modal / receiver card) */
+    /* Glass surfaces */
     --surface: linear-gradient(165deg, rgba(40, 40, 46, .62), rgba(14, 14, 18, .72));
     --surface-solid: #181818;
+    --surface-strong: linear-gradient(165deg, rgba(31, 31, 37, .93), rgba(13, 13, 17, .96));
+    --surface-strong-solid: #17171b;
+    --glass-strong: blur(32px) saturate(170%);
     --surface-chrome: rgba(15, 15, 20, .86);
     --surface-chrome-solid: rgba(12, 12, 16, .94);
     --surface-inset: rgba(0, 0, 0, .4);
@@ -48,12 +47,11 @@
     --glass: blur(24px) saturate(150%);
     --sheen: linear-gradient(90deg, transparent, rgba(255, 255, 255, .55), transparent);
 
-    /* Multi-stop media masks fade artwork to transparent so it always melts
-       into the real surface behind it instead of a guessed hex colour. */
+    /* Media fade masks */
     --media-mask-bottom: linear-gradient(180deg, #000 0%, #000 48%, rgba(0, 0, 0, .86) 62%, rgba(0, 0, 0, .56) 76%, rgba(0, 0, 0, .24) 89%, transparent 100%);
     --media-mask-card: linear-gradient(180deg, #000 0%, #000 68%, rgba(0, 0, 0, .55) 88%, transparent 100%);
 
-    /* Controls sitting directly on artwork */
+    /* Controls on artwork */
     --control-bg: rgba(42, 42, 42, .6);
     --control-border: rgba(255, 255, 255, .5);
 

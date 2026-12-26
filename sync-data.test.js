@@ -76,6 +76,19 @@ test("validates sync payloads and rejects invalid providers or unknown keys", ()
     true,
   );
   assert.equal(isValidSyncData(payload({ vk_player: "evil" })), false);
+  assert.equal(isValidSyncData(payload({ vk_player: "anipm" })), true);
+  assert.equal(isValidSyncData(payload({ vk_player_anime: "anipm" })), true);
+  assert.equal(isValidSyncData(payload({ vk_player_anime: "evil" })), false);
+  assert.equal(
+    isValidSyncData(payload({ vk_hist: [media(1, { originalLanguage: "ja" })] })),
+    true,
+  );
+  assert.equal(
+    isValidSyncData(
+      payload({ vk_hist: [media(1, { originalLanguage: "x".repeat(13) })] }),
+    ),
+    false,
+  );
   assert.equal(isValidSyncData(payload({ vk_unknown: [] })), false);
   assert.equal(isValidSyncData(payload({ vk_hist: [media(1, { poster: "https://evil.test/x.jpg" })] })), false);
 });
@@ -97,8 +110,40 @@ test("imports into an empty origin, including a raw player preference", () => {
     "vk_player",
   ]);
   assert.equal(map.get("vk_player"), "vidy");
+  assert.equal(map.get("vk_player_default_vidlink_v1"), "1");
   assert.deepEqual(JSON.parse(map.get("vk_hist")), incoming.d.vk_hist);
   assert.deepEqual(JSON.parse(map.get("vk_p_movie_1")), incoming.d.vk_p_movie_1);
+});
+
+
+test("sets the player-default flag only when a player choice is imported", () => {
+  const { map, storage } = makeStorage();
+  const withoutPlayer = applySyncPayload(storage, payload({ vk_hist: [media(1)] }));
+  assert.equal(withoutPlayer.ok, true);
+  assert.equal(map.has("vk_player_default_vidlink_v1"), false);
+
+  const withPlayer = applySyncPayload(storage, payload({ vk_player: "vidsrc" }));
+  assert.equal(withPlayer.ok, true);
+  assert.equal(map.get("vk_player"), "vidsrc");
+  assert.equal(map.get("vk_player_default_vidlink_v1"), "1");
+});
+
+
+test("rolls back an import when the player-default flag cannot be saved", () => {
+  const { map, storage } = makeStorage(
+    {},
+    { silentFail: (key) => key === "vk_player_default_vidlink_v1" },
+  );
+
+  const result = applySyncPayload(
+    storage,
+    payload({ vk_player: "vidsrc", vk_hist: [media(1)] }),
+  );
+
+  assert.equal(result.ok, false);
+  assert.equal(map.has("vk_player"), false);
+  assert.equal(map.has("vk_hist"), false);
+  assert.equal(map.has("vk_player_default_vidlink_v1"), false);
 });
 
 test("prefers imported player choice over an untouched first-visit default", () => {
@@ -124,6 +169,26 @@ test("keeps a player explicitly chosen on the new site", () => {
   assert.equal(result.ok, true);
   assert.equal(map.get("vk_player"), "vidlink");
 });
+
+test("keeps an existing anime player choice and imports one into an empty origin", () => {
+  const empty = makeStorage();
+  const imported = applySyncPayload(
+    empty.storage,
+    payload({ vk_player_anime: "anipm", vk_player: "vidy" }),
+  );
+  assert.equal(imported.ok, true);
+  assert.equal(empty.map.get("vk_player_anime"), "anipm");
+  assert.equal(empty.map.get("vk_player"), "vidy");
+
+  const existing = makeStorage({ vk_player_anime: "vidsrc" });
+  const kept = applySyncPayload(
+    existing.storage,
+    payload({ vk_player_anime: "anipm" }),
+  );
+  assert.equal(kept.ok, true);
+  assert.equal(existing.map.get("vk_player_anime"), "vidsrc");
+});
+
 
 test("merges with existing new-site data instead of overwriting it", () => {
   const existingHistoryRaw = JSON.stringify([

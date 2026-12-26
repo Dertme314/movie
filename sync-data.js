@@ -1,6 +1,8 @@
-/* sync-data.js - sync payload validation, merge planning, verified storage writes */
-const SYNC_PLAYER_SOURCES = ["vidlink", "vidy", "vidsrc"];
+const SYNC_PLAYER_SOURCES = ["vidlink", "vidy", "vidsrc", "anipm"];
 const PLAYER_EXPLICIT_KEY = "vk_player_explicit_v1";
+// core.js reads this flag on boot; it keeps an imported vk_player choice from
+// being replaced by the one-time VidLink default.
+const PLAYER_DEFAULT_MIGRATED_KEY = "vk_player_default_vidlink_v1";
 const SYNC_ARRAY_LIMITS = {
   vk_hist: 30,
   vk_mylist: 100,
@@ -53,6 +55,7 @@ function isSyncMediaItem(value) {
     "date",
     "releaseStatus",
     "genreIds",
+    "originalLanguage",
     "ratingChoice",
   ]);
   if (Object.keys(value).some((key) => !fields.has(key))) return false;
@@ -66,7 +69,8 @@ function isSyncMediaItem(value) {
     !isOptionalText(value.desc, 5000) ||
     !isOptionalText(value.year, 4) ||
     !isOptionalText(value.date, 10) ||
-    !isOptionalText(value.releaseStatus, 40)
+    !isOptionalText(value.releaseStatus, 40) ||
+    !isOptionalText(value.originalLanguage, 12)
   )
     return false;
   if (
@@ -172,7 +176,7 @@ function isValidSyncData(parsed) {
         value.length <= 100 &&
         value.every(isSyncMediaItem)
       );
-    if (key === "vk_player")
+    if (key === "vk_player" || key === "vk_player_anime")
       return (
         typeof value === "string" &&
         SYNC_PLAYER_SOURCES.includes(value)
@@ -257,6 +261,17 @@ function buildSyncWrites(storage, data) {
       plan[key] = choosePlayerRaw(storage, existingRaw, value);
       return;
     }
+    if (key === "vk_player_anime") {
+      // Any valid anime choice already stored on this device wins, the same
+      // way the regular player choice does.
+      const existingRaw = storage.getItem(key);
+      plan[key] =
+        typeof existingRaw === "string" &&
+        SYNC_PLAYER_SOURCES.includes(existingRaw)
+          ? existingRaw
+          : String(value);
+      return;
+    }
     if (key.startsWith("vk_p_")) {
       const existingRaw = storage.getItem(key);
       plan[key] =
@@ -297,17 +312,23 @@ function applySyncPayload(storage, parsed) {
   }
 
   let plan;
+  const writes = [];
   const before = new Map();
   try {
     plan = buildSyncWrites(storage, parsed.d);
-    Object.keys(plan).forEach((key) => before.set(key, storage.getItem(key)));
+    Object.entries(plan).forEach(([key, raw]) => writes.push([key, raw]));
+    // Keep an imported player choice through the new site's first load.
+    if (Object.prototype.hasOwnProperty.call(plan, "vk_player")) {
+      writes.push([PLAYER_DEFAULT_MIGRATED_KEY, "1"]);
+    }
+    writes.forEach(([key]) => before.set(key, storage.getItem(key)));
   } catch (_) {
     return { ok: false, error: SYNC_STORAGE_ERROR };
   }
 
   const written = [];
   try {
-    for (const [key, raw] of Object.entries(plan)) {
+    for (const [key, raw] of writes) {
       if (before.get(key) === raw) continue;
       storage.setItem(key, raw);
       if (storage.getItem(key) !== raw) {

@@ -1,5 +1,4 @@
-/* script.js - boot, router, listeners, utility modals */
-const APP_VERSION = "v1.1.5";
+const APP_VERSION = "v1.1.6";
 const OLD_SITE_HOST = "dert-movie.vercel.app";
 const NEW_SITE_HOST = "watch.dertjustwhy.ca";
 const NEW_SITE_URL = "https://watch.dertjustwhy.ca";
@@ -15,6 +14,15 @@ const MIGRATE_DEADLINE = Date.UTC(2027, 0, 20);
 let migrateLocked = false;
 let migrateTimer = null;
 let migrateTransfer = null;
+let migrateNoticeTimer = null;
+let requestMigrationNotice = null;
+let routeRequestId = 0;
+
+
+// One token guards URL-driven loads: any newer navigation or manual open wins.
+function invalidateRouteRequest() {
+  return ++routeRequestId;
+}
 
 function parseHash(hashStr) {
   if (!hashStr) return { mode: "page", page: "home" };
@@ -24,6 +32,36 @@ function parseHash(hashStr) {
 
   if (["home", "movies", "tv", "mylist"].includes(clean)) {
     return { mode: "page", page: clean };
+  }
+
+  if (clean.startsWith("filter/")) {
+    const [pathPart, queryPart = ""] = clean.slice(7).split("?");
+    const parts = pathPart.split("/").filter(Boolean);
+    if (parts.length) {
+      const decodePart = (part) => {
+        try {
+          return decodeURIComponent(part);
+        } catch {
+          return part;
+        }
+      };
+      const id = decodePart(parts[0]);
+      const name =
+        decodePart(parts.slice(1).join("/")) ||
+        (typeof GENRE_MAP !== "undefined" ? GENRE_MAP[id] || "" : "");
+      const params = new URLSearchParams(queryPart);
+      const type = params.get("type");
+      const sort = params.get("sort");
+      return {
+        mode: "filter",
+        id,
+        name,
+        type: ["all", "movie", "tv"].includes(type) ? type : "all",
+        sort: ["rating", "newest", "popular"].includes(sort)
+          ? sort
+          : "rating",
+      };
+    }
   }
 
   if (clean.startsWith("browse/")) {
@@ -136,12 +174,21 @@ function collapseSearch() {
     si.value = "";
     si.blur();
   }
-  clearTimeout(searchState.searchTimer);
   clearTimeout(searchState.suggestTimer);
   hideSuggestions();
 }
 
 function closeTopmostModal() {
+  if (closePlayerSourceMenu()) return true;
+  if (uiState.detailSwitchTimer) {
+    cancelDetailSwitch();
+    return true;
+  }
+  const ratingControl = document.getElementById("detail-rating-control");
+  if (ratingControl && ratingControl.classList.contains("open")) {
+    closeRatingMenu();
+    return true;
+  }
   const suggestions = document.getElementById("search-suggestions");
   const searchWrap = document.getElementById("search-wrapper");
   if (suggestions && suggestions.classList.contains("active")) {
@@ -216,10 +263,27 @@ async function loadHomeData() {
 
 
 async function finishHomeBoot() {
-  await pickHero();
-  buildContinueRow();
-  buildTasteRow();
-  setupInfiniteScroll();
+  try {
+    await pickHero();
+  } catch (e) {
+    console.error("Home extra failed: Hero", e);
+  }
+  for (const [label, run] of [
+    ["Continue row", buildContinueRow],
+    ["Taste row", buildTasteRow],
+    ["Spotlight", buildSpotlight],
+    ["Infinite scroll", setupInfiniteScroll],
+  ]) {
+    try {
+      // Start each extra in order, but never hold the route for background work
+      // like the taste row fetch.
+      Promise.resolve(run()).catch((e) =>
+        console.error(`Home extra failed: ${label}`, e),
+      );
+    } catch (e) {
+      console.error(`Home extra failed: ${label}`, e);
+    }
+  }
 }
 
 
@@ -240,19 +304,31 @@ function renderHomeError() {
 }
 
 
+async function bootHome(logLabel) {
+  try {
+    await loadHomeData();
+  } catch (e) {
+    console.error(logLabel, e);
+    renderHomeError();
+    return;
+  }
+  await finishHomeBoot();
+  try {
+    await applyInitialRoute();
+  } catch (e) {
+    console.error("Initial route", e);
+  }
+  requestMigrationNotice?.();
+}
+
+
 async function retryBoot() {
   const hero = document.getElementById("hero");
   if (hero) hero.style.display = "";
   renderRowsSkeleton();
   renderHeroSkeleton();
-  try {
-    await loadHomeData();
-    await finishHomeBoot();
-    setPageTitle();
-  } catch (e) {
-    console.error("Boot retry", e);
-    renderHomeError();
-  }
+  setPageTitle();
+  await bootHome("Boot retry");
 }
 
 
@@ -273,24 +349,28 @@ document.addEventListener("DOMContentLoaded", async () => {
   // aside immediately instead of hiding an empty page.
   hideLoader();
 
-  try {
-    await loadHomeData();
-    await finishHomeBoot();
-
-    // Deep links run only after the home data is ready, so cards/detail have
-    // everything they need without a magic timeout race.
-    if (route.mode === "browse") {
-      await loadDetailFromUrl(route.type, route.id);
-    } else if (route.mode === "watch") {
-      await loadPlayerFromUrl(route.type, route.id, route.season, route.episode);
-    } else if (appState.page !== "home") {
-      navTo(appState.page, false, false);
-    }
-  } catch (e) {
-    console.error("Boot", e);
-    renderHomeError();
-  }
+  await bootHome("Boot");
 });
+
+
+async function applyInitialRoute() {
+  const route = parseHash(window.location.hash);
+  // Deep links run only after the home data is ready, so cards/detail have
+  // everything they need without a magic timeout race.
+  if (route.mode === "browse") {
+    await loadDetailFromUrl(route.type, route.id);
+  } else if (route.mode === "watch") {
+    await loadPlayerFromUrl(route.type, route.id, route.season, route.episode);
+  } else if (route.mode === "filter") {
+    await applyFilter(route.id, route.name || "Browse", {
+      updateUrl: false,
+      type: route.type,
+      sort: route.sort,
+    });
+  } else if (route.mode === "page" && route.page !== "home") {
+    navTo(route.page, false, false);
+  }
+}
 
 
 function setupInfiniteScroll() {
@@ -337,7 +417,12 @@ async function fetchItemFromUrl(type, id) {
       vote_average: data.vote_average,
       release_date: data.release_date,
       first_air_date: data.first_air_date,
+      runtime: data.runtime,
+      episode_run_time: data.episode_run_time,
+      last_episode_to_air: data.last_episode_to_air,
+      next_episode_to_air: data.next_episode_to_air,
       genre_ids: (data.genres || []).map((g) => g.id),
+      original_language: data.original_language,
       status: data.status,
       release_status: data.release_status,
       vote_count: data.vote_count,
@@ -352,29 +437,35 @@ async function fetchItemFromUrl(type, id) {
 
 
 async function loadDetailFromUrl(type, id) {
+  const req = invalidateRouteRequest();
   try {
-    openDetail(await fetchItemFromUrl(type, id), false);
+    const item = await fetchItemFromUrl(type, id);
+    if (req === routeRequestId) openDetail(item, false);
   } catch (e) {
+    if (req !== routeRequestId) return;
     console.error("Failed to load item from URL", e);
+    showToast("Couldn't load that title");
   }
 }
 
 
 async function loadPlayerFromUrl(type, id, season, episode) {
+  const req = invalidateRouteRequest();
   try {
+    const item = await fetchItemFromUrl(type, id);
+    if (req !== routeRequestId) return;
     playContent(
-      await fetchItemFromUrl(type, id),
+      item,
       season ? parseInt(season, 10) : undefined,
       episode ? parseInt(episode, 10) : undefined,
       false,
     );
   } catch (e) {
+    if (req !== routeRequestId) return;
     console.error("Failed to load player item from URL", e);
+    showToast("Couldn't load that title");
   }
 }
-
-// Fetch phase: safe to run concurrently with loadGenres() because nothing is
-// rendered here. Rendering happens only after both are ready.
 
 // One place owns the open state so the desktop Filter link, the Browse menu,
 // and the mobile Genres tab can never disagree.
@@ -424,6 +515,8 @@ function closeFilterDropdown() {
 
 
 function navTo(page, updateUrl = true, refreshHero = true) {
+  invalidateRouteRequest();
+  cancelDetailSwitch();
   appState.page = page;
 
   // Switching pages must never leave the detail modal open or the body locked.
@@ -528,6 +621,7 @@ function makeInteractive(el) {
 function wireListeners() {
   wireCardDelegation();
   ensureCrossOriginViewportProbe();
+  initPlayerControls();
 
   function setVh() {
     const vh =
@@ -589,6 +683,7 @@ function wireListeners() {
   }
 
   window.addEventListener("popstate", (e) => {
+    invalidateRouteRequest();
     const route = parseHash(window.location.hash);
     const detailOverlay = document.getElementById("detail-overlay");
     const playerOverlay = document.getElementById("player-overlay");
@@ -603,6 +698,21 @@ function wireListeners() {
     } else if (route.mode === "watch") {
       if (isDetailActive) closeDetail(false);
       loadPlayerFromUrl(route.type, route.id, route.season, route.episode);
+    } else if (route.mode === "filter") {
+      if (isPlayerActive) closePlayer(false);
+      if (isDetailActive) closeDetail(false);
+      const sameFilter =
+        appState.page === "filter" &&
+        searchState.filter &&
+        String(searchState.filter.id) === String(route.id) &&
+        searchState.filter.name === route.name;
+      if (!sameFilter) {
+        applyFilter(route.id, route.name || "Browse", {
+          updateUrl: false,
+          type: route.type,
+          sort: route.sort,
+        });
+      }
     } else {
       if (isPlayerActive) closePlayer(false);
       if (isDetailActive) closeDetail(false);
@@ -629,6 +739,7 @@ function wireListeners() {
         .querySelectorAll("#result-type button")
         .forEach((b) => b.classList.toggle("active", b === btn));
       renderResultGrid();
+      syncFilterUrl();
     };
   });
   const sortSel = document.getElementById("result-sort");
@@ -639,6 +750,7 @@ function wireListeners() {
         document.getElementById("search-page").classList.contains("active")
       )
         renderResultGrid();
+      syncFilterUrl();
     };
 
   const listSortSel = document.getElementById("mylist-sort");
@@ -668,7 +780,7 @@ function wireListeners() {
       else
         tmdb("/trending/all/week")
           .then(go)
-          .catch(() => showToast("Couldn't load a pick try again"));
+          .catch(() => showToast("Couldn't load a pick. Try again."));
     };
     makeInteractive(shuffleBtn);
   }
@@ -711,7 +823,6 @@ function wireListeners() {
     }
   };
   document.getElementById("search-clear").onclick = () => {
-    clearTimeout(searchState.searchTimer);
     clearTimeout(searchState.suggestTimer);
     si.value = "";
     sw.classList.remove("has-text");
@@ -721,7 +832,6 @@ function wireListeners() {
   };
   si.oninput = () => {
     sw.classList.toggle("has-text", si.value.trim().length > 0);
-    clearTimeout(searchState.searchTimer);
     clearTimeout(searchState.suggestTimer);
     const val = si.value;
     if (!val.trim()) {
@@ -730,13 +840,6 @@ function wireListeners() {
       return;
     }
     searchState.suggestTimer = setTimeout(() => fetchSuggestions(val), 250);
-    searchState.searchTimer = setTimeout(() => {
-      const q = si.value;
-      if (!q.trim()) return;
-      collapseSearch();
-      addRecentSearch(q);
-      doSearch(q);
-    }, 8000);
   };
   si.onfocus = () => {
     if (!si.value.trim()) showRecentSearches();
@@ -752,11 +855,8 @@ function wireListeners() {
       // a modal that happens to be open behind the search box.
       e.preventDefault();
       e.stopPropagation();
-      si.value = "";
-      sw.classList.remove("open");
-      sw.classList.remove("has-text");
+      collapseSearch();
       doSearch("");
-      hideSuggestions();
     }
     if (e.key === "Enter") {
       e.preventDefault();
@@ -769,7 +869,6 @@ function wireListeners() {
         hovered.click();
         return;
       }
-      clearTimeout(searchState.searchTimer);
       clearTimeout(searchState.suggestTimer);
       const query = si.value.trim();
       collapseSearch();
@@ -787,45 +886,9 @@ function wireListeners() {
     if (e.target === e.currentTarget) closeDetail();
   };
   initDetailSwipeDismiss();
+  initDetailFocusTrap();
 
   document.getElementById("player-back-btn").onclick = closePlayer;
-
-  const quickSourceBtn = document.getElementById("player-quick-source-btn");
-  if (quickSourceBtn) {
-    quickSourceBtn.onclick = (e) => {
-      e.stopPropagation();
-      cyclePlayerSource(true);
-    };
-  }
-
-  const tipSwitchBtn = document.getElementById("player-tip-switch-btn");
-  if (tipSwitchBtn) {
-    tipSwitchBtn.onclick = (e) => {
-      e.stopPropagation();
-      cyclePlayerSource(true);
-      resetPlayerTipTimer(4000);
-    };
-  }
-
-  const tipCloseBtn = document.getElementById("player-tip-close-btn");
-  if (tipCloseBtn) {
-    tipCloseBtn.onclick = (e) => {
-      e.stopPropagation();
-      if (playerState.tipTimer) clearTimeout(playerState.tipTimer);
-      const topActions = document.querySelector(".player-top-actions");
-      if (topActions) topActions.classList.add("faded");
-    };
-  }
-
-  const tipEl = document.querySelector(".player-top-actions");
-  if (tipEl) {
-    tipEl.onmouseenter = () => {
-      if (playerState.tipTimer) clearTimeout(playerState.tipTimer);
-    };
-    tipEl.onmouseleave = () => {
-      resetPlayerTipTimer(4000);
-    };
-  }
 
   document.onkeydown = (e) => {
     const active = document.activeElement;
@@ -870,21 +933,63 @@ function wireListeners() {
     }
   });
 
-  const trustedPlayerOrigins = new Set([
-    "https://vidlink.pro",
-    "https://www.vidlink.pro",
-    "https://vidy.st",
-    "https://www.vidy.st",
-    "https://vidsrc.ru",
-    "https://www.vidsrc.ru",
-  ]);
+  const trustedPlayerOrigins = new Set(
+    Object.values(PROVIDERS).flatMap((provider) => provider.origins || []),
+  );
 
   window.addEventListener("message", (ev) => {
     if (playerState.ignoreMessages || !trustedPlayerOrigins.has(ev.origin)) return;
+    // Only trust messages from the iframe that is currently mounted; a
+    // provider being replaced (or a closed player) can still post.
+    const mounted = document.querySelector("#player-frame iframe");
+    if (!mounted || !ev.source || ev.source !== mounted.contentWindow) return;
+    if (
+      playerState.current &&
+      playerState.source &&
+      !providerAcceptsOrigin(playerState.source, ev.origin)
+    ) {
+      return;
+    }
 
     try {
       const msg = typeof ev.data === "string" ? JSON.parse(ev.data) : ev.data;
       if (!msg || typeof msg !== "object") return;
+
+      if (msg.type === "PLAYER_ERROR" || msg.type === "ERROR") {
+        notePlayerPlaybackError(ev.origin);
+        return;
+      }
+
+      const activeProvider = PROVIDERS[playerState.source];
+      const isAnipmSource = Boolean(activeProvider && activeProvider.anipm);
+
+      // ani.pm player protocol: { ns: "anipm.player", v: 1, event, data }.
+      if (msg.ns === "anipm.player") {
+        if (!isAnipmSource) return;
+        handleAnipmPlayerEvent(msg, ev.origin);
+        return;
+      }
+
+      // ani.pm also sends these progress messages for compatibility.
+      if (isAnipmSource) {
+        const compatEvent =
+          typeof msg.event === "string" ? msg.event.toLowerCase() : "";
+        if (msg.channel === "megacloud" && compatEvent === "time") {
+          notePlayerPlaybackSignal(ev.origin);
+          saveEmbedProgress(msg.time, msg.duration, msg.percent);
+          return;
+        }
+        if (msg.channel === "megacloud" && compatEvent === "complete") {
+          notePlayerPlaybackSignal(ev.origin);
+          saveEmbedProgress(msg.time ?? msg.duration, msg.duration, 100, false, true);
+          return;
+        }
+        if (msg.type === "watching-log") {
+          notePlayerPlaybackSignal(ev.origin);
+          saveEmbedProgress(msg.currentTime, msg.duration, null);
+          return;
+        }
+      }
 
       const current = playerState.current || {};
       if (msg.type === "MEDIA_DATA" && msg.data) {
@@ -918,6 +1023,20 @@ function wireListeners() {
           const duration = Number(item.duration ?? progress.duration) || 0;
           if (currentTime <= 0) return;
 
+          // VidSrc has no PLAYER_EVENT stream. Its periodic MEDIA_DATA
+          // progress update (only sent while its video element has a real
+          // currentTime/duration) is the only proof that it is actually
+          // playing; a playback-error screen sends nothing.
+          const provider = PROVIDERS[playerState.source];
+          if (
+            provider &&
+            provider.reportsPlayback === false &&
+            current.id &&
+            String(current.id) === id
+          ) {
+            notePlayerPlaybackSignal(ev.origin);
+          }
+
           if (
             mediaType === "tv" &&
             current.id &&
@@ -927,10 +1046,7 @@ function wireListeners() {
             (Number(current.season) !== season ||
               Number(current.episode) !== episode)
           ) {
-            current.season = season;
-            current.episode = episode;
-            current.expectedResume = 0;
-            current.userSeeked = false;
+            setActivePlayerEpisode(season, episode);
           }
 
           saveProgress({
@@ -964,7 +1080,19 @@ function wireListeners() {
             ? JSON.parse(msg.data)
             : msg.data
           : msg;
-      const eventName = data.event || msg.event;
+      const rawEventName = data.event || msg.event;
+      const eventName =
+        typeof rawEventName === "string" ? rawEventName.toLowerCase() : "";
+      if (
+        eventName === "error" ||
+        eventName === "playback_error" ||
+        eventName === "playbackerror" ||
+        eventName === "video_error" ||
+        eventName === "videoerror"
+      ) {
+        notePlayerPlaybackError(ev.origin);
+        return;
+      }
       if (
         eventName !== "timeupdate" &&
         eventName !== "play" &&
@@ -973,6 +1101,13 @@ function wireListeners() {
         eventName !== "ended"
       ) {
         return;
+      }
+      if (
+        eventName === "timeupdate" ||
+        eventName === "play" ||
+        eventName === "seeked"
+      ) {
+        notePlayerPlaybackSignal(ev.origin);
       }
 
       const id = current.id || data.tmdbId || data.mtmdbId || data.id;
@@ -1000,12 +1135,9 @@ function wireListeners() {
         (Number(current.season) !== season ||
           Number(current.episode) !== episode)
       ) {
-        current.season = season;
-        current.episode = episode;
-        current.expectedResume = 0;
-        current.userSeeked = false;
+        setActivePlayerEpisode(season, episode);
       }
-      if (eventName === "seeked" && current.id === String(id))
+      if (eventName === "seeked" && String(current.id) === String(id))
         current.userSeeked = true;
 
       saveProgress({
@@ -1017,10 +1149,10 @@ function wireListeners() {
         duration,
         isExplicitSeek: eventName === "seeked",
         progress:
-          duration > 0
-            ? Math.min(100, (currentTime / duration) * 100)
-            : eventName === "ended"
-              ? 100
+          eventName === "ended"
+            ? 100
+            : duration > 0
+              ? Math.min(100, (currentTime / duration) * 100)
               : 0,
       });
     } catch (error) {
@@ -1250,7 +1382,10 @@ function finishImportedData(parsed) {
   if (!result.ok) {
     throw new Error(result.error || "Could not save synced data");
   }
-  if (parsed.d.vk_mylist !== undefined) appState.myListCache = null;
+  if (parsed.d.vk_mylist !== undefined) {
+    appState.myListCache = null;
+    if (typeof syncAllListButtons === "function") syncAllListButtons();
+  }
   invalidateTasteProfile();
   return result;
 }
@@ -1258,12 +1393,160 @@ function finishImportedData(parsed) {
 
 function applyImportedPlayerSource(source) {
   if (!source || !PROVIDERS[source]) return;
+  // Ani.pm belongs to the anime preference, never to the regular default.
+  if (PROVIDERS[source].animeOnly) {
+    if (!safeStorageGet(ANIME_PLAYER_KEY)) {
+      safeStorageSet(ANIME_PLAYER_KEY, source);
+    }
+    safeStorageSet("vk_player", "vidlink");
+    return;
+  }
   playerState.source = source;
-  const label = `Player: ${providerLabel()}`;
-  ["player-source-text", "player-quick-source-text"].forEach((id) => {
-    const el = document.getElementById(id);
-    if (el) el.textContent = label;
+  syncPlayerSourceUI();
+}
+
+
+function setActivePlayerEpisode(season, episode) {
+  const current = playerState.current;
+  if (!current || current.type !== "tv") return;
+  const nextSeason = Number(season);
+  const nextEpisode = Number(episode);
+  if (!nextSeason || !nextEpisode) return;
+  if (
+    Number(current.season) === nextSeason &&
+    Number(current.episode) === nextEpisode
+  ) {
+    return;
+  }
+  current.season = nextSeason;
+  current.episode = nextEpisode;
+  current.expectedResume = 0;
+  current.userSeeked = false;
+  try {
+    const prev = history.state;
+    history.replaceState(
+      prev && typeof prev === "object"
+        ? { ...prev, season: nextSeason, episode: nextEpisode }
+        : prev,
+      "",
+      `#tv/${current.id}/${nextSeason}/${nextEpisode}`,
+    );
+  } catch (_) {}
+  setDocumentTitle(
+    `Watching ${current.title} S${nextSeason}E${nextEpisode}`,
+  );
+}
+
+
+function syncEmbedEpisode(episode) {
+  const current = playerState.current;
+  if (!current || current.type !== "tv") return;
+  // Ani.pm reports its own episode numbers. Convert them with the resolved
+  // target so multi-season entries and split-cour offsets land on the right
+  // TMDB season and episode (including auto-next across a season boundary).
+  const mapped = mapAnipmEpisodeToTmdb(
+    current.anipmTarget,
+    episode,
+    current.season,
+  );
+  if (!mapped) return;
+  setActivePlayerEpisode(mapped.season, mapped.episode);
+}
+
+
+function saveEmbedProgress(
+  currentTime,
+  duration,
+  percent,
+  isExplicitSeek = false,
+  force = false,
+) {
+  const current = playerState.current;
+  if (!current || !current.id) return;
+  const mediaType = current.type === "tv" ? "tv" : "movie";
+  const time = Math.max(0, Number(currentTime) || 0);
+  const dur = Math.max(0, Number(duration) || 0);
+  const pct = Number(percent);
+  const hasPct =
+    percent !== null && percent !== undefined && Number.isFinite(pct);
+  if (time <= 0 && !(hasPct && pct >= 100)) return;
+  // Ani.pm sends timeupdate, megacloud time and watching-log for the same
+  // second, so regular progress writes are throttled. Seeks and completion
+  // always write at once.
+  const now = Date.now();
+  if (
+    !force &&
+    !isExplicitSeek &&
+    now - (Number(playerState.lastEmbedSaveAt) || 0) < 3000
+  ) {
+    return;
+  }
+  playerState.lastEmbedSaveAt = now;
+  saveProgress({
+    id: String(current.id),
+    mediaType,
+    season: mediaType === "tv" ? Number(current.season) || 1 : null,
+    episode: mediaType === "tv" ? Number(current.episode) || 1 : null,
+    currentTime: time,
+    duration: dur,
+    isExplicitSeek,
+    progress:
+      hasPct && pct >= 0
+        ? Math.min(100, pct)
+        : dur > 0
+          ? Math.min(100, (time / dur) * 100)
+          : 0,
   });
+}
+
+
+function handleAnipmPlayerEvent(msg, origin) {
+  if (typeof msg.event !== "string") return;
+  const event = msg.event.toLowerCase();
+  const data = msg.data && typeof msg.data === "object" ? msg.data : {};
+  if (event === "error") {
+    notePlayerPlaybackError(origin);
+    return;
+  }
+  if (event === "autoplayblocked") {
+    // The browser wants a click before playing. Do not switch providers; the
+    // embed shows its own Play button and the viewer can start it there.
+    clearPlayerHealthTimer();
+    clearPlayerStatusTimer();
+    playerState.status = "waiting";
+    setPlayerStatus("hidden");
+    return;
+  }
+  if (event === "episodechange") {
+    syncEmbedEpisode(data.episode);
+    return;
+  }
+  if (
+    event === "ready" ||
+    event === "play" ||
+    event === "playing" ||
+    event === "timeupdate" ||
+    event === "ended"
+  ) {
+    notePlayerPlaybackSignal(origin);
+  }
+  if (event === "timeupdate") {
+    saveEmbedProgress(data.currentTime, data.duration, null);
+    return;
+  }
+  if (event === "seeked") {
+    saveEmbedProgress(data.currentTime, data.duration, null, true);
+    return;
+  }
+  if (event === "ended") {
+    saveEmbedProgress(
+      data.currentTime ?? data.duration,
+      data.duration,
+      100,
+      false,
+      true,
+    );
+  }
 }
 
 
@@ -1466,6 +1749,7 @@ function wireMigrationNotice() {
   if (!MIGRATE_PREVIEW && safeStorageGet(MIGRATE_DONE_KEY) === "1") return;
   const showNotice = () => {
     if (!MIGRATE_PREVIEW && safeStorageGet(MIGRATE_DONE_KEY) === "1") return;
+    if (overlay.classList.contains("active")) return;
     const busy = [
       "sync-overlay",
       "legal-overlay",
@@ -1475,14 +1759,19 @@ function wireMigrationNotice() {
     ].some((id) =>
       document.getElementById(id)?.classList.contains("active"),
     );
-    if (busy || overlay.classList.contains("active")) {
-      setTimeout(showNotice, 5000);
+    if (busy) {
+      if (!migrateNoticeTimer) {
+        migrateNoticeTimer = setTimeout(() => {
+          migrateNoticeTimer = null;
+          showNotice();
+        }, 5000);
+      }
       return;
     }
     const seen = safeStorageGet(MIGRATE_SEEN_KEY) === "1";
     openMigrateModal(!seen || MIGRATE_PREVIEW);
   };
-  setTimeout(showNotice, 0);
+  requestMigrationNotice = showNotice;
 }
 function wireSettingsActions() {
   const discordLink = document.getElementById("feedback-discord");
@@ -1523,6 +1812,7 @@ function wireSettingsActions() {
       safeStorageRemove("vk_mylist");
       appState.myListCache = [];
       syncMyListCount();
+      if (typeof syncAllListButtons === "function") syncAllListButtons();
       if (appState.page === "mylist") showMyList();
       showToast("My List cleared");
     });
@@ -1534,6 +1824,9 @@ function wireSettingsActions() {
       try {
         sessionStorage.clear();
       } catch (_) {}
+      safeStorageKeys()
+        .filter((key) => key.startsWith("vk_anipm_"))
+        .forEach((key) => safeStorageRemove(key));
       showToast("Cache cleared");
     });
   };
@@ -1543,7 +1836,7 @@ function wireSettingsActions() {
     const dd = document.getElementById("account-dropdown");
     dd.classList.remove("open");
     document.getElementById("nav-avatar").classList.remove("open");
-    showToast(`Dert ${APP_VERSION}  movie streaming powered by TMDB, VidLink, Vidy & VidSrc`);
+          showToast(`Dert ${APP_VERSION} powered by TMDB, VidLink, Vidy, VidSrc & Ani.pm.`);
   };
 
   document.getElementById("settings-sync").onclick = (e) => {
@@ -1625,12 +1918,19 @@ function openTrailer(key) {
   const ov = document.getElementById("trailer-overlay");
   const frame = document.getElementById("trailer-frame");
   if (!ov || !frame || !key) return;
+  cancelDetailSwitch();
   stopHeroTrailerPreview();
   const trailerUrl = `https://www.youtube.com/watch?v=${encodeURIComponent(key)}`;
   if (location.protocol === "file:") {
     window.open(trailerUrl, "_blank", "noopener,noreferrer");
     return;
   }
+  // Nested popups are allowed here (detail -> trailer), so remember the
+  // trigger directly instead of routing through the top-level helper.
+  uiState.trailerReturnFocus =
+    document.activeElement && document.activeElement !== document.body
+      ? document.activeElement
+      : null;
   ensureCrossOriginViewportProbe();
   frame.innerHTML = `<iframe src="https://www.youtube-nocookie.com/embed/${encodeURIComponent(
     key,
@@ -1639,6 +1939,7 @@ function openTrailer(key) {
   ov.classList.add("active");
   syncBodyScrollLock();
   syncCrossOriginTheatre();
+  document.getElementById("trailer-close")?.focus({ preventScroll: true });
 }
 
 
@@ -1646,11 +1947,21 @@ function closeTrailer() {
   const ov = document.getElementById("trailer-overlay");
   const frame = document.getElementById("trailer-frame");
   if (!ov) return;
+  const returnEl = uiState.trailerReturnFocus;
+  uiState.trailerReturnFocus = null;
   ov.classList.remove("active");
   if (frame) frame.innerHTML = "";
   syncCrossOriginTheatre();
   syncBodyScrollLock();
   syncHeroTrailerPreview(appState.hero);
+  const ownerOverlay = returnEl?.closest?.(".detail-overlay");
+  if (
+    returnEl &&
+    returnEl.isConnected !== false &&
+    typeof returnEl.focus === "function" &&
+    (!ownerOverlay || ownerOverlay.classList.contains("active"))
+  )
+    returnEl.focus({ preventScroll: true });
 }
 
 
@@ -1737,6 +2048,7 @@ function getSyncData() {
     if (
       prefixes.some((p) => key.startsWith(p)) ||
       key === "vk_player" ||
+      key === ANIME_PLAYER_KEY ||
       isProgress
     ) {
       try {
@@ -1819,10 +2131,12 @@ async function generateSyncCode() {
     btn.disabled = false;
 
     if (uiState.syncTimer) clearInterval(uiState.syncTimer);
-    let remaining = 600;
-    timerEl.textContent = "Expires in 10:00";
-    uiState.syncTimer = setInterval(() => {
-      remaining--;
+    const deadline = Date.now() + 10 * 60 * 1000;
+    const renderPinTimer = () => {
+      const remaining = Math.max(
+        0,
+        Math.ceil((deadline - Date.now()) / 1000),
+      );
       if (remaining <= 0) {
         clearInterval(uiState.syncTimer);
         uiState.syncTimer = null;
@@ -1839,7 +2153,10 @@ async function generateSyncCode() {
       const m = Math.floor(remaining / 60);
       const s = String(remaining % 60).padStart(2, "0");
       timerEl.textContent = `Expires in ${m}:${s}`;
-    }, 1000);
+    };
+    timerEl.textContent = "Expires in 10:00";
+    renderPinTimer();
+    uiState.syncTimer = setInterval(renderPinTimer, 1000);
   } catch (e) {
     status.textContent = e.message || "Failed to upload sync data";
     status.className = "sync-status error";

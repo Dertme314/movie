@@ -129,4 +129,3 @@ async function allowRequest(req, redis, action, limit, windowSeconds) {
   if (requests === 1) await redis(["EXPIRE", key, windowSeconds]);
   return requests <= limit;
 }
-// sync

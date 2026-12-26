@@ -1,4 +1,3 @@
-/* core.js - constants, state, storage, API + taste engine, sync validators */
 const IMG = "https://image.tmdb.org/t/p";
 
 
@@ -25,10 +24,20 @@ const VIDY_BASE = "https://vidy.st";
 
 const VIDSRC_BASE = "https://vidsrc.ru";
 
+const ANIPM_BASE = "https://ani.pm";
+const ANIME_PLAYER_KEY = "vk_player_anime";
+const ANIPM_API_BASE = `${ANIPM_BASE}/api/partner/v1`;
+const ANIPM_REQUEST_TIMEOUT_MS = 8000;
+const ANIPM_CACHE_TTL = 7 * 24 * 60 * 60 * 1000;
+const ANIPM_CACHE_PREFIX = "vk_anipm_v3:";
+const ANIPM_SEARCH_LIMIT = 20;
+
 
 const PROVIDERS = {
   vidlink: {
     label: "VidLink",
+    origins: ["https://vidlink.pro", "https://www.vidlink.pro"],
+    reportsPlayback: true,
     buildUrl({ type, id, season, episode, progress, color }) {
       const c = color || "e50914";
       const resumeParam = progress > 5 ? `&startAt=${Math.floor(progress)}` : "";
@@ -41,6 +50,8 @@ const PROVIDERS = {
   },
   vidy: {
     label: "Vidy",
+    origins: ["https://vidy.st", "https://www.vidy.st"],
+    reportsPlayback: true,
     buildUrl({ type, id, season, episode, progress, color }) {
       const c = color || "e50914";
       const progressParam =
@@ -53,18 +64,827 @@ const PROVIDERS = {
   },
   vidsrc: {
     label: "VidSrc",
+    origins: ["https://vidsrc.ru", "https://www.vidsrc.ru"],
+    reportsPlayback: false,
+    // VidSrc has no event API, so the parent bridges its saved timestamp via
+    // MEDIA_DATA.
+    resumeViaMessage: true,
     buildUrl({ type, id, season, episode, color }) {
       const c = color || "e50914";
       const brand = SITE_URL
         ? `&backbutton=${encodeURIComponent(SITE_URL)}${SITE_LOGO ? `&logo=${encodeURIComponent(SITE_LOGO)}` : ""}`
         : "";
+      const query = `autoplay=true&colour=${c}&pausescreen=false${brand}`;
       if (type === "tv") {
-        return `${VIDSRC_BASE}/tv/${id}/${season}/${episode}?autoplay=true&colour=${c}&autonextepisode=true${brand}`;
+        return `${VIDSRC_BASE}/tv/${id}/${season}/${episode}?${query}&autonextepisode=true`;
       }
-      return `${VIDSRC_BASE}/movie/${id}?autoplay=true&colour=${c}${brand}`;
+      return `${VIDSRC_BASE}/movie/${id}?${query}`;
+    },
+  },
+  anipm: {
+    label: "Ani.pm",
+    origins: ["https://ani.pm", "https://www.ani.pm"],
+    reportsPlayback: true,
+    animeOnly: true,
+    anipm: true,
+    allow:
+      "autoplay; fullscreen; picture-in-picture; encrypted-media; screen-wake-lock",
+    buildUrl({ anipmTarget, episode, progress, color, lang }) {
+      if (!anipmTarget) return "";
+      const idPath = anipmTarget.anilistId
+        ? `ani/${encodeURIComponent(anipmTarget.anilistId)}`
+        : anipmTarget.malId
+          ? `mal/${encodeURIComponent(anipmTarget.malId)}`
+          : "";
+      if (!idPath) return "";
+      // episodeOffset maps a TMDB episode to an Ani.pm episode number.
+      // Positive values skip earlier seasons covered by one AniList entry;
+      // negative values pick a later split-cour entry inside one TMDB season.
+      const offset = Math.trunc(Number(anipmTarget.episodeOffset) || 0);
+      const ep = Math.max(1, (Number(episode) || 1) + offset);
+      const audio = lang || anipmTarget.lang || "sub";
+      const c = color || "e50914";
+      const start =
+        Number(progress) > 5 ? `&start=${Math.floor(Number(progress))}` : "";
+      return `${ANIPM_BASE}/embed/${idPath}/${ep}/${encodeURIComponent(audio)}?autoplay=1&autonext=1&episodes=1&color=${encodeURIComponent(c)}${start}`;
     },
   },
 };
+
+// Fallback queue: the selected player is always tried first, then the
+// remaining providers in reliability order. VidSrc never posts PLAYER_EVENT
+// updates, so it stays last and is left on screen for a manual tap instead
+// of being auto-replaced.
+const PLAYER_FALLBACK_ORDER = ["vidlink", "vidy", "vidsrc"];
+
+function nextProviderOrder(startSource, triedSources, options = {}) {
+  const tried = new Set(Array.isArray(triedSources) ? triedSources : []);
+  const order = [];
+  const isAnime = options.isAnime === true;
+  const add = (id) => {
+    const provider = PROVIDERS[id];
+    if (!provider || tried.has(id) || order.includes(id)) return;
+    if (provider.animeOnly && !isAnime && id !== startSource) return;
+    order.push(id);
+  };
+  add(startSource);
+  const fallbackOrder =
+    isAnime && PROVIDERS.anipm
+      ? ["anipm", "vidlink", "vidy", "vidsrc"]
+      : PLAYER_FALLBACK_ORDER;
+  fallbackOrder.forEach(add);
+  Object.keys(PROVIDERS).forEach(add);
+  return order;
+}
+
+function providerAcceptsOrigin(providerId, origin) {
+  const provider = PROVIDERS[providerId];
+  if (!provider) return false;
+  if (!provider.origins || !provider.origins.length) return true;
+  return provider.origins.includes(origin);
+}
+
+// VidSrc reads resume state from its own origin's localStorage. Its page does
+// listen for MEDIA_DATA messages and merges them into that store, so the parent
+// primes the timestamp before the provider reads it on metadata load.
+function buildVidSrcProgressPayload({
+  id,
+  type = "movie",
+  title = "",
+  season = 1,
+  episode = 1,
+  currentTime = 0,
+  duration = 0,
+}) {
+  const watched = Math.max(0, Number(currentTime) || 0);
+  const knownDuration = Number(duration) || 0;
+  // TV resume is ignored by VidSrc when duration is falsy or >= 98% watched.
+  const safeDuration =
+    knownDuration > 0
+      ? knownDuration
+      : watched > 5
+        ? Math.max(3600, watched * 2)
+        : 1;
+  const now = Date.now();
+  const safeId = String(id);
+  if (type === "tv") {
+    const s = Number(season) || 1;
+    const e = Number(episode) || 1;
+    return {
+      id: safeId,
+      type: "tv",
+      title: String(title || ""),
+      progress: { watched: 0, total: 0, percent: 0 },
+      show_progress: {
+        [`s${s}e${e}`]: {
+          season: s,
+          episode: e,
+          progress: { watched, duration: safeDuration },
+          last_updated: now,
+        },
+      },
+      last_season_watched: s,
+      last_episode_watched: e,
+      last_updated: now,
+    };
+  }
+  return {
+    id: safeId,
+    type: "movie",
+    title: String(title || ""),
+    progress: { watched, duration: safeDuration },
+    last_updated: now,
+  };
+}
+
+function isAnimeItem(item) {
+  if (!item) return false;
+  const language = String(
+    item.originalLanguage || item.original_language || "",
+  ).toLowerCase();
+  if (language !== "ja") return false;
+  const genres = Array.isArray(item.genreIds)
+    ? item.genreIds
+    : Array.isArray(item.genre_ids)
+      ? item.genre_ids
+      : [];
+  return genres.map(Number).includes(16);
+}
+
+
+// Ani.pm titles can carry a release tag ("[RAW] Chibi Maruko-chan") or a
+// year suffix ("Doraemon (2005)") to tell two shows apart. Strip those
+// before matching the name. The candidate year still breaks ties in scoring.
+function cleanAnipmTitle(value) {
+  let name = String(value || "").trim();
+  let next = name
+    .replace(/^\[[^\]]*\]\s*/, "")
+    .replace(/\s*\(\d{4}\)\s*$/, "")
+    .trim();
+  while (next && next !== name) {
+    name = next;
+    next = name
+      .replace(/^\[[^\]]*\]\s*/, "")
+      .replace(/\s*\(\d{4}\)\s*$/, "")
+      .trim();
+  }
+  return name;
+}
+
+
+function normalizeAnipmTitle(value) {
+  return String(value || "")
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/&/g, " and ")
+    .replace(/['\u2019`]/g, "")
+    .replace(/[^a-z0-9\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]+/g, " ")
+    .trim()
+    .replace(/\s+/g, " ");
+}
+
+
+function anipmTitleSimilarity(a, b) {
+  const x = normalizeAnipmTitle(a);
+  const y = normalizeAnipmTitle(b);
+  if (!x || !y) return 0;
+  if (x === y) return 1;
+  if (x.length < 2 || y.length < 2) return 0;
+  const grams = new Map();
+  for (let i = 0; i < x.length - 1; i++) {
+    const gram = x.slice(i, i + 2);
+    grams.set(gram, (grams.get(gram) || 0) + 1);
+  }
+  let overlap = 0;
+  for (let i = 0; i < y.length - 1; i++) {
+    const gram = y.slice(i, i + 2);
+    const count = grams.get(gram) || 0;
+    if (count > 0) {
+      overlap++;
+      if (count === 1) grams.delete(gram);
+      else grams.set(gram, count - 1);
+    }
+  }
+  return (2 * overlap) / (x.length - 1 + (y.length - 1));
+}
+
+
+function anipmEpisodeTotal(candidate) {
+  const raw =
+    candidate && typeof candidate.episodes === "object"
+      ? candidate.episodes.total
+      : candidate?.episodes;
+  const total = Number(raw);
+  return total > 0 ? total : null;
+}
+
+
+const ANIPM_TV_FORMATS = new Set(["tv", "ona"]);
+const ANIPM_ORDINAL_SEASONS = {
+  second: 2,
+  third: 3,
+  fourth: 4,
+  fifth: 5,
+  sixth: 6,
+  seventh: 7,
+  eighth: 8,
+  ninth: 9,
+  tenth: 10,
+};
+
+
+// Pulls the season/part markers out of an Ani.pm title. "Season 3 Part 2",
+// "5th Season", "Final Season Part 1" all describe which part of a show an
+// entry covers, and the remaining core title must still be the same show.
+function anipmTitleInfo(value) {
+  const name = normalizeAnipmTitle(cleanAnipmTitle(value));
+  let season = null;
+  let match = name.match(/\bseason\s+(\d{1,2})\b/);
+  if (match) season = Number(match[1]);
+  if (season === null) {
+    match = name.match(/\b(\d{1,2})(?:st|nd|rd|th)\s+season\b/);
+    if (match) season = Number(match[1]);
+  }
+  if (season === null) {
+    match = name.match(
+      /\b(second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth)\s+season\b/,
+    );
+    if (match) season = ANIPM_ORDINAL_SEASONS[match[1]];
+  }
+  let part = null;
+  match = name.match(/\bpart\s+(\d{1,2})\b/);
+  if (match) part = Number(match[1]);
+  if (part === null) {
+    match = name.match(/\b(\d{1,2})(?:st|nd|rd|th)\s+part\b/);
+    if (match) part = Number(match[1]);
+  }
+  const finalSeason = /\bfinal season\b/.test(name);
+  const core = name
+    .replace(/\b(?:the\s+)?final season\b/g, " ")
+    .replace(/\bseason\s+\d{1,2}\b/g, " ")
+    .replace(/\b\d{1,2}(?:st|nd|rd|th)\s+season\b/g, " ")
+    .replace(
+      /\b(?:second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth)\s+season\b/g,
+      " ",
+    )
+    .replace(/\bpart\s+\d{1,2}\b/g, " ")
+    .replace(/\b\d{1,2}(?:st|nd|rd|th)\s+part\b/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const labelTitle = name
+    .replace(/\bpart\s+\d{1,2}\b/g, " ")
+    .replace(/\b\d{1,2}(?:st|nd|rd|th)\s+part\b/g, " ")
+    .replace(/\bthe\s+final season\b/g, "final season")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/^the\s+/, "")
+    .replace(/\s+tv$/, "");
+  return { name, season, part, finalSeason, core, labelTitle };
+}
+
+
+function anipmAllowedTvCandidate(candidate) {
+  return ANIPM_TV_FORMATS.has(
+    String((candidate && candidate.format) || "").toLowerCase(),
+  );
+}
+
+
+function anipmBaseTitles(title) {
+  const full = normalizeAnipmTitle(title);
+  const short = normalizeAnipmTitle(
+    String(title || "").split(/:\s+/)[0] || "",
+  );
+  return Array.from(
+    new Set([full, short].filter((name) => name.length >= 2)),
+  );
+}
+
+
+function anipmCoreMatchesBase(core, ctx) {
+  const base = normalizeAnipmTitle(ctx.title);
+  if (!core || !base) return false;
+  if (core === base) return true;
+  return anipmTitleSimilarity(core, base) >= 0.92;
+}
+
+
+function anipmSeasonLabel(seasonName) {
+  const name = normalizeAnipmTitle(seasonName);
+  if (!name || /^season\s+\d+$/.test(name)) return "";
+  return name.replace(/^the\s+/, "").trim();
+}
+
+
+// Matches a TMDB season name ("The Final Season", "Mugen Train Arc", ...)
+// against a title that carries no season number. Both the full title and the
+// part before a colon are tried, so "Demon Slayer: Entertainment District Arc"
+// matches TMDB's "Demon Slayer: Kimetsu no Yaiba" season 3.
+function anipmLabelMatches(info, ctx) {
+  const label = anipmSeasonLabel(ctx.seasonName);
+  if (!label || !info || !info.labelTitle) return false;
+  return anipmBaseTitles(ctx.title).some((base) => {
+    const variant = `${base} ${label}`.replace(/\s+/g, " ").trim();
+    if (info.labelTitle === variant) return true;
+    return anipmTitleSimilarity(info.labelTitle, variant) >= 0.93;
+  });
+}
+
+
+function anipmCandidateInfo(candidate) {
+  if (!candidate) return null;
+  const info = anipmTitleInfo(candidate.title || candidate.nativeTitle || "");
+  return info.name ? info : null;
+}
+
+
+function anipmMatchesSeason(candidate, ctx = {}) {
+  if (!candidate || ctx.type === "movie") return false;
+  const season = Math.max(1, Number(ctx.season) || 1);
+  if (season <= 1) return false;
+  if (!anipmAllowedTvCandidate(candidate)) return false;
+  const info = anipmCandidateInfo(candidate);
+  if (!info) return false;
+  if (info.season !== null) {
+    return info.season === season && anipmCoreMatchesBase(info.core, ctx);
+  }
+  return anipmLabelMatches(info, ctx);
+}
+
+
+// Used for movies and for choosing one entry when several same-name shows
+// exist (for example an older adaptation and a remake).
+function scoreAnipmCandidate(candidate, ctx = {}) {
+  if (!candidate) return -Infinity;
+  const base = normalizeAnipmTitle(ctx.title);
+  if (!base) return -Infinity;
+  const format = String(candidate.format || "").toLowerCase();
+  const movieTarget = ctx.type === "movie";
+  if (movieTarget && format !== "movie") return -Infinity;
+  if (!movieTarget && !anipmAllowedTvCandidate(candidate)) return -Infinity;
+  const names = [candidate.title, candidate.nativeTitle]
+    .map(cleanAnipmTitle)
+    .map(normalizeAnipmTitle)
+    .filter(Boolean);
+  if (!names.length) return -Infinity;
+  let titleScore = 0;
+  for (const name of names) {
+    if (name === base) titleScore = Math.max(titleScore, 110);
+    else {
+      const similarity = anipmTitleSimilarity(name, base);
+      if (similarity >= 0.78) titleScore = Math.max(titleScore, similarity * 100);
+    }
+  }
+  if (titleScore < 60) return -Infinity;
+  let score = titleScore + 10;
+  const targetYear = Number(ctx.year) || 0;
+  const candidateYear = Number(candidate.year) || 0;
+  if (targetYear && candidateYear) {
+    const diff = Math.abs(targetYear - candidateYear);
+    if (diff === 0) score += 35;
+    else if (diff === 1) score += 24;
+    else if (diff === 2) score += 8;
+    else score -= Math.min(90, (diff - 2) * 14);
+  }
+  const targetEpisodes = Number(ctx.episodeCount) || 0;
+  const candidateEpisodes = anipmEpisodeTotal(candidate);
+  if (targetEpisodes && candidateEpisodes) {
+    if (candidateEpisodes === targetEpisodes) score += 16;
+    else if (candidateEpisodes >= targetEpisodes) score += 4;
+  }
+  return score;
+}
+
+
+function buildAnipmTarget(candidate, episodeOffset = 0) {
+  if (!candidate) return null;
+  if (!candidate.anilistId && !candidate.malId) return null;
+  return {
+    anilistId: candidate.anilistId || null,
+    malId: candidate.malId || null,
+    title: candidate.title || "",
+    format: candidate.format || "",
+    year: candidate.year || null,
+    totalEpisodes: anipmEpisodeTotal(candidate),
+    episodeOffset: Math.trunc(Number(episodeOffset) || 0),
+    lang: "sub",
+  };
+}
+
+
+function anipmMappedEpisode(target, episode) {
+  const offset = Math.trunc(Number(target && target.episodeOffset) || 0);
+  return Math.max(1, (Number(episode) || 1) + offset);
+}
+
+
+function anipmTargetForEpisode(candidate, episodeOffset, ctx, episode, extra = {}) {
+  const target = buildAnipmTarget(candidate, episodeOffset);
+  if (!target) return null;
+  const mapped = anipmMappedEpisode(target, episode);
+  if (mapped < 1) return null;
+  // Never point the embed at an episode the Ani.pm entry does not have.
+  if (target.totalEpisodes && mapped > target.totalEpisodes) return null;
+  target.seasonEpisodeCount = Number(ctx.episodeCount) || null;
+  if (extra.spansSeasons && Array.isArray(extra.seasons)) {
+    const list = extra.seasons
+      .filter((entry) => Number(entry.season_number) > 0)
+      .sort((a, b) => Number(a.season_number) - Number(b.season_number))
+      .map((entry) => ({
+        season: Number(entry.season_number),
+        episodes: Number(entry.episode_count) || 0,
+      }));
+    if (list.length) {
+      target.spansSeasons = true;
+      target.tmdbSeasons = list;
+    }
+  }
+  return target;
+}
+
+
+function anipmCumulativeTarget(candidates, ctx, episode) {
+  let offset = 0;
+  for (const candidate of candidates) {
+    const total = anipmEpisodeTotal(candidate) || 0;
+    if (total > 0 && episode > offset && episode <= offset + total) {
+      // Later split-cour entries start their own episode 1 partway through
+      // this TMDB season.
+      return anipmTargetForEpisode(candidate, -offset, ctx, episode);
+    }
+    if (total > 0) offset += total;
+  }
+  return null;
+}
+
+
+function anipmCompareSeasonEntries(a, b) {
+  const yearA = Number(a.year) || 9999;
+  const yearB = Number(b.year) || 9999;
+  if (yearA !== yearB) return yearA - yearB;
+  const partA = Number(a.part) || 0;
+  const partB = Number(b.part) || 0;
+  if (partA !== partB) return partA - partB;
+  return (anipmEpisodeTotal(b.candidate) || 0) - (anipmEpisodeTotal(a.candidate) || 0);
+}
+
+
+// Resolves a TMDB season + episode to one Ani.pm entry and episode number.
+// Season-specific entries must carry the same season number (or the same
+// season/arc name) as TMDB, and the mapped episode must exist in the entry.
+function anipmResolveTvTarget(candidates, ctx, seasons) {
+  const s = Math.max(1, Number(ctx.season) || 1);
+  const episode = Math.max(1, Number(ctx.episode) || 1);
+  const seasonEntries = [];
+  const baseEntries = [];
+  const seen = new Set();
+  for (const candidate of candidates || []) {
+    if (!candidate || !anipmAllowedTvCandidate(candidate)) continue;
+    const info = anipmCandidateInfo(candidate);
+    if (!info) continue;
+    const id =
+      candidate.anilistId || (candidate.malId ? `mal-${candidate.malId}` : "");
+    if (id && seen.has(id)) continue;
+    let isSeasonEntry = false;
+    if (info.season !== null) {
+      // An explicit "Season N" / "Nth Season" must equal the TMDB season.
+      isSeasonEntry = info.season === s && anipmCoreMatchesBase(info.core, ctx);
+    } else if (anipmLabelMatches(info, ctx)) {
+      // "Final Season Part 1" or "Entertainment District Arc" style entries.
+      isSeasonEntry = true;
+    }
+    if (isSeasonEntry) {
+      if (id) seen.add(id);
+      seasonEntries.push({
+        candidate,
+        part: info.part,
+        year: Number(candidate.year) || 0,
+      });
+      continue;
+    }
+    // A base title entry (no season number, no season-name match). Only these
+    // can represent a whole show or its split-cour parts.
+    if (info.season === null && anipmCoreMatchesBase(info.core, ctx)) {
+      if (id) seen.add(id);
+      baseEntries.push({
+        candidate,
+        part: info.part,
+        finalSeason: info.finalSeason,
+        year: Number(candidate.year) || 0,
+      });
+    }
+  }
+  seasonEntries.sort(anipmCompareSeasonEntries);
+
+  if (s === 1) {
+    const ordered = seasonEntries
+      .concat(baseEntries)
+      .sort(anipmCompareSeasonEntries);
+    if (!ordered.length) return null;
+    if (ordered.length === 1) {
+      const entry = ordered[0];
+      const total = anipmEpisodeTotal(entry.candidate) || 0;
+      const spans =
+        Boolean(ctx.hasMoreSeasons) && total > (Number(ctx.episodeCount) || 0);
+      return anipmTargetForEpisode(entry.candidate, 0, ctx, episode, {
+        spansSeasons: spans,
+        seasons,
+      });
+    }
+    // Several entries share the season-1 title: treat them as one split-cour
+    // season only when they are close in time and add up to the TMDB length.
+    const years = ordered
+      .map((entry) => entry.year)
+      .filter((year) => year > 0);
+    const yearsClose =
+      years.length < 2 || Math.max(...years) - Math.min(...years) <= 2;
+    const sum = ordered.reduce(
+      (total, entry) => total + (anipmEpisodeTotal(entry.candidate) || 0),
+      0,
+    );
+    const knownTotal = Number(ctx.episodeCount) || 0;
+    const splitCour =
+      yearsClose &&
+      (knownTotal > 0
+        ? sum === knownTotal
+        : ordered.some((entry) => entry.part != null));
+    if (splitCour) {
+      return anipmCumulativeTarget(
+        ordered.map((entry) => entry.candidate),
+        ctx,
+        episode,
+      );
+    }
+    // Otherwise this is a remake or another same-name show: pick the single
+    // best match and never merge their episodes.
+    const best = ordered
+      .map((entry) => ({
+        entry,
+        score: scoreAnipmCandidate(entry.candidate, ctx),
+      }))
+      .filter((item) => Number.isFinite(item.score))
+      .sort((a, b) => b.score - a.score)[0];
+    if (!best) return null;
+    return anipmTargetForEpisode(best.entry.candidate, 0, ctx, episode);
+  }
+
+  if (seasonEntries.length) {
+    return anipmCumulativeTarget(
+      seasonEntries.map((entry) => entry.candidate),
+      ctx,
+      episode,
+    );
+  }
+
+  // One AniList entry can cover several TMDB seasons. Offset by the episodes
+  // of the earlier TMDB seasons and require the mapped episode to exist.
+  const baseSingle = baseEntries
+    .filter((entry) => entry.part == null && !entry.finalSeason)
+    .sort(anipmCompareSeasonEntries);
+  if (!baseSingle.length) return null;
+  const offset = Array.isArray(seasons)
+    ? seasons
+        .filter((entry) => Number(entry.season_number) < s)
+        .reduce(
+          (total, entry) => total + (Number(entry.episode_count) || 0),
+          0,
+        )
+    : 0;
+  const covering = baseSingle.filter((entry) => {
+    const total = anipmEpisodeTotal(entry.candidate) || 0;
+    return total >= offset + episode;
+  });
+  if (!covering.length) return null;
+  const firstYear = Number(ctx.firstYear) || 0;
+  covering.sort((a, b) => {
+    const ya = a.year || 9999;
+    const yb = b.year || 9999;
+    const da = firstYear ? Math.abs(ya - firstYear) : ya;
+    const db = firstYear ? Math.abs(yb - firstYear) : yb;
+    if (da !== db) return da - db;
+    return ya - yb;
+  });
+  return anipmTargetForEpisode(covering[0].candidate, offset, ctx, episode, {
+    spansSeasons: true,
+    seasons,
+  });
+}
+
+
+// Converts an Ani.pm episode number (from episodechange / auto-next) back to
+// the TMDB season and episode that the app saves and shows in the URL.
+function mapAnipmEpisodeToTmdb(target, embedEpisode, currentSeason = 1) {
+  const raw = Math.trunc(Number(embedEpisode) || 0);
+  if (raw < 1 || !target) return null;
+  const total = Number(target.totalEpisodes) || 0;
+  if (total && raw > total) return null;
+  if (
+    target.spansSeasons &&
+    Array.isArray(target.tmdbSeasons) &&
+    target.tmdbSeasons.length
+  ) {
+    let remaining = raw;
+    for (const entry of target.tmdbSeasons) {
+      const episodes = Number(entry.episodes) || 0;
+      if (episodes <= 0) continue;
+      if (remaining <= episodes) {
+        return { season: Number(entry.season) || 1, episode: remaining };
+      }
+      remaining -= episodes;
+    }
+    return null;
+  }
+  const offset = Math.trunc(Number(target.episodeOffset) || 0);
+  const episode = raw - offset;
+  if (episode < 1) return null;
+  const max = Number(target.seasonEpisodeCount) || 0;
+  if (max && episode > max) return null;
+  return { season: Math.max(1, Number(currentSeason) || 1), episode };
+}
+
+
+function readAnipmCachedTarget(key) {
+  const raw = safeStorageGet(key);
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (
+      !parsed ||
+      !parsed.target ||
+      !parsed.ts ||
+      Date.now() - parsed.ts > ANIPM_CACHE_TTL
+    ) {
+      safeStorageRemove(key);
+      return null;
+    }
+    return parsed.target;
+  } catch (_) {
+    safeStorageRemove(key);
+    return null;
+  }
+}
+
+
+function writeAnipmCachedTarget(key, target) {
+  if (!target) return;
+  safeStorageSet(key, JSON.stringify({ target, ts: Date.now() }));
+}
+
+
+async function fetchAnipmTitles(query) {
+  const q = String(query || "").trim();
+  if (!q) return [];
+  const controller =
+    typeof AbortController === "function" ? new AbortController() : null;
+  const timer = controller
+    ? setTimeout(() => controller.abort(), ANIPM_REQUEST_TIMEOUT_MS)
+    : null;
+  try {
+    const url = `${ANIPM_API_BASE}/titles?q=${encodeURIComponent(q)}&limit=${ANIPM_SEARCH_LIMIT}`;
+    const response = await fetch(url, {
+      headers: { Accept: "application/json" },
+      signal: controller ? controller.signal : undefined,
+    });
+    if (!response.ok) throw new Error(`ani.pm ${response.status}`);
+    const json = await response.json();
+    return Array.isArray(json && json.data) ? json.data : [];
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+
+async function resolveAnipmTarget(item, season = 1, episode = 1) {
+  if (!isAnimeItem(item)) return null;
+  const type = item.type === "tv" ? "tv" : "movie";
+  const s = type === "tv" ? Math.max(1, Number(season) || 1) : 1;
+  const e = type === "tv" ? Math.max(1, Number(episode) || 1) : 1;
+  const cacheKey = `${ANIPM_CACHE_PREFIX}${type}:${item.id}:s${s}:e${e}`;
+  const cached = readAnipmCachedTarget(cacheKey);
+  if (cached) return cached;
+
+  let seasons = null;
+  let targetSeason = null;
+  if (type === "tv") {
+    try {
+      const det = await tmdb(`/tv/${item.id}`);
+      seasons = (det.seasons || [])
+        .filter((entry) => Number(entry.season_number) > 0)
+        .sort(
+          (a, b) => Number(a.season_number) - Number(b.season_number),
+        );
+      targetSeason =
+        seasons.find((entry) => Number(entry.season_number) === s) || null;
+    } catch (_) {}
+  }
+
+  const seasonName = targetSeason?.name || "";
+  const seasonYear = targetSeason?.air_date
+    ? Number(String(targetSeason.air_date).slice(0, 4)) || null
+    : null;
+  const itemYear =
+    Number(item.year) || Number(String(item.date || "").slice(0, 4)) || null;
+  const firstSeasonYear = seasons && seasons[0] && seasons[0].air_date
+    ? Number(String(seasons[0].air_date).slice(0, 4)) || null
+    : null;
+  const year =
+    type === "movie"
+      ? itemYear
+      : s === 1
+        ? itemYear || seasonYear
+        : seasonYear;
+  const ctx = {
+    title: item.title || "",
+    season: s,
+    episode: e,
+    seasonName,
+    year,
+    type,
+    firstYear: itemYear || firstSeasonYear,
+    hasMoreSeasons: Boolean(seasons && seasons.length > 1),
+    episodeCount: targetSeason ? Number(targetSeason.episode_count) || 0 : 0,
+  };
+
+  const queries = [];
+  if (type === "movie" || s <= 1) {
+    queries.push(item.title || "");
+  } else {
+    const cleanSeasonName = String(seasonName || "").trim();
+    if (cleanSeasonName && !/^season\s+\d+$/i.test(cleanSeasonName)) {
+      queries.push(`${item.title} ${cleanSeasonName}`);
+    }
+    queries.push(`${item.title} Season ${s}`);
+    queries.push(item.title || "");
+  }
+  const shortTitle = String(item.title || "").split(/:\s+/)[0]?.trim();
+  if (
+    shortTitle &&
+    shortTitle.length >= 3 &&
+    normalizeAnipmTitle(shortTitle) !== normalizeAnipmTitle(item.title)
+  ) {
+    queries.push(shortTitle);
+  }
+  const uniqueQueries = Array.from(
+    new Set(queries.map((query) => String(query).trim()).filter(Boolean)),
+  );
+
+  // Run the queries together so a slow or unreachable Ani.pm adds at most
+  // one request timeout before the player falls back to another provider.
+  const resultLists = await Promise.all(
+    uniqueQueries.map((query) => fetchAnipmTitles(query).catch(() => [])),
+  );
+  const candidates = [];
+  const seenIds = new Set();
+  for (const results of resultLists) {
+    for (const candidate of results) {
+      const id =
+        candidate.anilistId || (candidate.malId ? `mal-${candidate.malId}` : "");
+      if (!id || seenIds.has(id)) continue;
+      seenIds.add(id);
+      candidates.push(candidate);
+    }
+  }
+  if (!candidates.length) return null;
+
+  let target = null;
+  if (type === "movie") {
+    const scored = candidates
+      .map((candidate) => ({
+        candidate,
+        score: scoreAnipmCandidate(candidate, ctx),
+      }))
+      .filter((entry) => entry.score >= 95)
+      .sort((a, b) => b.score - a.score);
+    if (scored.length) {
+      const best = scored[0].candidate;
+      target = anipmTargetForEpisode(best, 0, ctx, 1);
+    }
+  } else {
+    target = anipmResolveTvTarget(candidates, ctx, seasons);
+  }
+
+  if (target) writeAnipmCachedTarget(cacheKey, target);
+  return target;
+}
+
+
+function pickRuntime(data, type) {
+  if (!data) return null;
+  if (type === "tv") {
+    const first = Array.isArray(data.episode_run_time)
+      ? Number(data.episode_run_time[0])
+      : 0;
+    if (first > 0) return first;
+    const latest =
+      Number(data.last_episode_to_air && data.last_episode_to_air.runtime) ||
+      Number(data.next_episode_to_air && data.next_episode_to_air.runtime) ||
+      0;
+    return latest > 0 ? latest : null;
+  }
+  const runtime = Number(data.runtime);
+  return runtime > 0 ? runtime : null;
+}
 
 // Storage can throw SecurityError (blocked cookies) or QuotaExceededError
 // (full/private-mode storage). Keep every localStorage touch behind helpers.
@@ -128,12 +948,20 @@ const playerState = {
   ignoreMessages: false,
   current: null,
   isOpen: false,
-  tipTimer: null,
   mountTimer: null,
+  healthTimer: null,
+  statusTimer: null,
+  attemptToken: 0,
+  triedSources: [],
+  status: "idle",
+  autoSwitched: false,
+  resumeTimers: [],
+  lastEmbedSaveAt: 0,
 };
 
 
 function resolvePlayerSource() {
+  // Set here on first boot, or by sync-data.js when a player choice is imported.
   const migrated = safeStorageGet("vk_player_default_vidlink_v1");
   if (!migrated) {
     safeStorageSet("vk_player_default_vidlink_v1", "1");
@@ -141,9 +969,21 @@ function resolvePlayerSource() {
     return "vidlink";
   }
   const stored = safeStorageGet("vk_player");
-  if (stored && PROVIDERS[stored]) return stored;
+  if (stored && PROVIDERS[stored] && !PROVIDERS[stored].animeOnly) return stored;
+  // A saved Ani.pm choice only applies to anime. Keep it as the anime
+  // preference and use the regular default for everything else.
+  if (stored === "anipm" && PROVIDERS.anipm) {
+    if (!safeStorageGet(ANIME_PLAYER_KEY)) safeStorageSet(ANIME_PLAYER_KEY, "anipm");
+  }
   safeStorageSet("vk_player", "vidlink");
   return "vidlink";
+}
+
+
+function resolveAnimePlayerSource() {
+  const stored = safeStorageGet(ANIME_PLAYER_KEY);
+  if (stored && PROVIDERS[stored]) return stored;
+  return PROVIDERS.anipm ? "anipm" : "vidlink";
 }
 
 playerState.source = resolvePlayerSource();
@@ -182,10 +1022,13 @@ function escapeHtml(str) {
 const ROWS = [
   {
     id: "trending",
-    title: "Trending Now",
+    title: "Top 10 Today",
     endpoint: "/trending/all/week",
     mediaType: "all",
-    badge: "top10",
+    layout: "ranked",
+    // Maximum number of ranked titles shown at once. Extra trending titles
+    // fill gaps left by the hero duplicate or the Movies/TV tab filter.
+    limit: 10,
   },
   {
     id: "popular-m",
@@ -216,8 +1059,14 @@ const ROWS = [
   {
     id: "popular-t",
     title: "Popular TV Shows",
-    endpoint: "/tv/popular",
+    // TMDB's raw /tv/popular is dominated by daily news, soaps and talk
+    // shows. A consensus vote floor plus excluding those genres keeps
+    // long-running favorites (The Simpsons, Grey's Anatomy) as well as
+    // current hits, without the daytime/news noise.
+    endpoint:
+      "/discover/tv?sort_by=popularity.desc&vote_count.gte=500&without_genres=10763,10764,10766,10767",
     mediaType: "tv",
+    randomPage: false,
   },
   {
     id: "top-t",
@@ -275,6 +1124,17 @@ const ROWS = [
     mediaType: "movie",
   },
   {
+    id: "anime-tv",
+    title: "Anime Series",
+    // Genre 16 alone also returns Western animation (The Simpsons,
+    // Family Guy, Gumball). Restrict to Japanese-original animation so
+    // real anime stays while Western animated shows are excluded.
+    endpoint:
+      "/discover/tv?with_genres=16&with_original_language=ja&sort_by=popularity.desc&vote_count.gte=20",
+    mediaType: "tv",
+    randomPage: false,
+  },
+  {
     id: "docs",
     title: "Documentaries",
     endpoint:
@@ -287,13 +1147,6 @@ const ROWS = [
     endpoint:
       "/discover/movie?with_genres=16&sort_by=popularity.desc&vote_count.gte=50",
     mediaType: "movie",
-  },
-  {
-    id: "anime-tv",
-    title: "Anime Series",
-    endpoint:
-      "/discover/tv?with_genres=16&sort_by=popularity.desc&vote_count.gte=20",
-    mediaType: "tv",
   },
   {
     id: "crime-tv",
@@ -355,7 +1208,6 @@ const appState = {
 
 
 const searchState = {
-  searchTimer: null,
   suggestTimer: null,
   filter: null,
   query: "",
@@ -433,6 +1285,80 @@ async function tmdb(ep, extra = {}) {
     } catch (_) {}
   }
   return data;
+}
+
+
+// The ranked row needs 10 visible titles after removing the hero duplicate and
+// filtering to the active Movies/TV tab. One extra candidate per type covers
+// the hero, and extra trending pages fill days when one type dominates page 1.
+const TRENDING_PAGE_BATCH = 2;
+const TRENDING_MAX_PAGES = 10;
+
+
+function trendingCountsByType(items) {
+  let movie = 0;
+  let tv = 0;
+  for (const item of items || []) {
+    const type = item && item.media_type;
+    if (type === "movie") movie++;
+    else if (type === "tv") tv++;
+  }
+  return { movie, tv };
+}
+
+
+async function fetchTrendingCandidateData(
+  endpoint,
+  minPerType,
+  maxPages = TRENDING_MAX_PAGES,
+) {
+  const required = Math.max(1, Number(minPerType) || 11);
+  const first = await tmdb(endpoint, { page: 1 });
+  const merged = [];
+  const seen = new Set();
+  const append = (results) => {
+    for (const item of results || []) {
+      const type = item && item.media_type;
+      if (type !== "movie" && type !== "tv") continue;
+      const key = `${type}_${item.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push(item);
+    }
+  };
+  append(first && first.results);
+  const totalPages = Math.max(1, Number(first && first.total_pages) || 1);
+  const lastPage = Math.min(maxPages, totalPages);
+  let nextPage = 2;
+  while (nextPage <= lastPage) {
+    const counts = trendingCountsByType(merged);
+    if (counts.movie >= required && counts.tv >= required) break;
+    const pages = [];
+    for (
+      let page = nextPage;
+      page < nextPage + TRENDING_PAGE_BATCH && page <= lastPage;
+      page++
+    ) {
+      pages.push(page);
+    }
+    const batch = await Promise.allSettled(
+      pages.map((page) => tmdb(endpoint, { page })),
+    );
+    let loaded = false;
+    for (const result of batch) {
+      if (
+        result.status === "fulfilled" &&
+        result.value &&
+        Array.isArray(result.value.results)
+      ) {
+        loaded = true;
+        append(result.value.results);
+      }
+    }
+    nextPage += pages.length;
+    if (!loaded) break;
+  }
+  return { ...first, results: merged };
 }
 
 
@@ -520,9 +1446,6 @@ function releaseLabel(item) {
   });
 }
 
-// Vote counts curate recommendations; they say nothing about whether a title
-// can actually be played. Availability comes from status + release-date types.
-
 function pickReleaseInfo(data, type) {
   if (type !== "movie") return null;
   const regions = data?.release_dates?.results || [];
@@ -586,8 +1509,6 @@ function unavailableMessage(item) {
 function warnUnreleased(item) {
   showToast(unavailableMessage(item));
 }
-
-// Detail requests include artwork, ratings, and trailers in one round trip.
 
 const DETAIL_EXTRA = {
   append_to_response: "images,release_dates,content_ratings,videos",
@@ -656,9 +1577,11 @@ function norm(item, fallback) {
     date: item.release_date || item.first_air_date || "",
     releaseDate: (item.release_date || item.first_air_date || "").trim(),
     genreIds: item.genre_ids || [],
+    originalLanguage: item.original_language || item.originalLanguage || null,
     popularity: item.popularity || 0,
     voteCount: Number(item.vote_count) || 0,
     releaseInfo: pickReleaseInfo(item, mt),
+    runtime: pickRuntime(item, mt),
     titleLogo: pickTitleLogo(item),
     certification: pickCertification(item, mt),
     trailerKey: pickTrailer(item),
@@ -687,7 +1610,6 @@ function buildFilterMenu() {
   );
   const uniqueGenres = [];
   const seenNames = new Set();
-  // TV genre names that duplicate a movie genre already in the menu.
   const tvDuplicates = new Set([
     "Action & Adventure",
     "Sci-Fi & Fantasy",
@@ -761,6 +1683,7 @@ function setItemRating(item, ratingChoice) {
     rating: item.rating,
     year: item.year,
     genreIds: item.genreIds || [],
+    originalLanguage: item.originalLanguage || "",
     ratingChoice,
   });
   safeStorageSet("vk_likes", JSON.stringify(likes.slice(0, 100)));
@@ -977,6 +1900,7 @@ function saveHistory(item) {
     year: item.year,
     date: item.date || "",
     genreIds: item.genreIds || [],
+    originalLanguage: item.originalLanguage || "",
   });
   safeStorageSet("vk_hist", JSON.stringify(h.slice(0, 30)));
   invalidateTasteProfile();

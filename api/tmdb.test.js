@@ -107,6 +107,25 @@ test("proxies allowed endpoints with validated query parameters", async () => {
     "images,release_dates,content_ratings,videos",
   );
   assert.equal(detailUrl.searchParams.get("include_image_language"), "en,null");
+
+  const popularTv = makeResponse();
+  await tmdbHandler(
+    makeRequest(
+      {
+        ep: "/discover/tv?sort_by=popularity.desc&vote_count.gte=500&without_genres=10763,10764,10766,10767",
+      },
+      "203.0.113.22",
+    ),
+    popularTv,
+  );
+  assert.equal(popularTv.statusCode, 200);
+  const popularTvUrl = new URL(calls[2].url);
+  assert.equal(popularTvUrl.pathname, "/3/discover/tv");
+  assert.equal(popularTvUrl.searchParams.get("vote_count.gte"), "500");
+  assert.equal(
+    popularTvUrl.searchParams.get("without_genres"),
+    "10763,10764,10766,10767",
+  );
 });
 
 test("allows the exact endpoints the app calls", async () => {
@@ -139,6 +158,7 @@ test("rejects path traversal, unknown endpoints, and injected parameters", async
     { ep: "/movie/550", api_key: "attacker" },
     { ep: "/search/multi", query: "x".repeat(201) },
     { ep: "/movie/550", page: "9999" },
+    { ep: "/discover/tv?without_genres=10763,abc" },
     { ep: ["/movie/550"] },
     { ep: "/movie/abc" },
     { ep: "/tv/1399/season/1/extra" },

@@ -7,6 +7,7 @@
     <meta name="robots" content="noindex">
     <title>Moving your data - Dert</title>
     <link rel="icon" type="image/svg+xml" href="favicon.svg">
+    <link rel="stylesheet" href="theme.css">
     <style>
         * {
             box-sizing: border-box;
@@ -23,10 +24,10 @@
             place-items: center;
             padding: 24px;
             background:
-                radial-gradient(520px 360px at 50% 35%, rgba(229, 9, 20, .18), transparent 72%),
-                #08080b;
-            color: #fff;
-            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+                radial-gradient(520px 360px at 50% 35%, rgba(229, 9, 20, .14), transparent 72%),
+                var(--bg);
+            color: var(--text);
+            font-family: var(--font-sans);
             text-align: center;
         }
 
@@ -34,12 +35,12 @@
             width: 100%;
             max-width: 340px;
             padding: 30px 26px;
-            border-radius: 16px;
-            background: rgba(24, 24, 30, .72);
-            border: 1px solid rgba(255, 255, 255, .14);
-            box-shadow: 0 24px 70px rgba(0, 0, 0, .55);
-            backdrop-filter: blur(24px) saturate(150%);
-            -webkit-backdrop-filter: blur(24px) saturate(150%);
+            border-radius: var(--r-lg);
+            background: var(--surface);
+            border: 1px solid var(--border);
+            box-shadow: var(--shadow-lg);
+            backdrop-filter: var(--glass);
+            -webkit-backdrop-filter: var(--glass);
         }
 
         .badge {
@@ -50,26 +51,26 @@
             display: flex;
             align-items: center;
             justify-content: center;
-            background: rgba(229, 9, 20, .16);
+            background: var(--accent-soft);
             border: 1px solid rgba(229, 9, 20, .35);
-            color: #ff4d55;
+            color: var(--accent-hi);
         }
 
         h1 {
             margin: 0 0 8px;
-            font-size: 1.15rem;
+            font-size: var(--fs-lg);
             font-weight: 700;
         }
 
         p {
             margin: 0;
-            color: #a5a5a5;
-            font-size: .86rem;
+            color: var(--text-dim);
+            font-size: var(--fs-base);
             line-height: 1.5;
         }
 
         p.error {
-            color: #ff6b72;
+            color: var(--danger);
         }
     </style>
 </head>

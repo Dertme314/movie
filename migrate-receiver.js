@@ -1,4 +1,3 @@
-/* migrate-receiver.js - receives migration data from the old origin over postMessage */
 (function () {
   const OLD_ORIGIN = "https://dert-movie.vercel.app";
   const READY_TYPE = "dert-migrate-ready";
