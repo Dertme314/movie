@@ -991,6 +991,19 @@ function wireListeners() {
         }
       }
 
+      // mplayer player protocol: { type: "PLAYER_EVENT", data: { player_info,
+      // player_status, player_progress, player_duration } }.
+      const mplayerData =
+        activeProvider && activeProvider.mplayer && msg.type === "PLAYER_EVENT"
+          ? typeof msg.data === "string"
+            ? JSON.parse(msg.data)
+            : msg.data
+          : null;
+      if (mplayerData && typeof mplayerData.player_status === "string") {
+        handleMplayerPlayerEvent(mplayerData, ev.origin);
+        return;
+      }
+
       const current = playerState.current || {};
       if (msg.type === "MEDIA_DATA" && msg.data) {
         const history =
@@ -1398,7 +1411,7 @@ function applyImportedPlayerSource(source) {
     if (!safeStorageGet(ANIME_PLAYER_KEY)) {
       safeStorageSet(ANIME_PLAYER_KEY, source);
     }
-    safeStorageSet("vk_player", "vidlink");
+    safeStorageSet("vk_player", DEFAULT_PLAYER_SOURCE);
     return;
   }
   playerState.source = source;
@@ -1546,6 +1559,47 @@ function handleAnipmPlayerEvent(msg, origin) {
       false,
       true,
     );
+  }
+}
+
+
+function handleMplayerPlayerEvent(data, origin) {
+  const status = String(data.player_status || "").toLowerCase();
+  const info =
+    data.player_info && typeof data.player_info === "object"
+      ? data.player_info
+      : {};
+  const current = playerState.current;
+  if (current && current.type === "tv") {
+    const season = Number(info.season) || null;
+    const episode = Number(info.episode) || null;
+    if (
+      season &&
+      episode &&
+      (Number(current.season) !== season || Number(current.episode) !== episode)
+    ) {
+      setActivePlayerEpisode(season, episode);
+    }
+  }
+  const currentTime = Number(data.player_progress) || 0;
+  const duration = Number(data.player_duration) || 0;
+  if (status === "playing") {
+    notePlayerPlaybackSignal(origin);
+    saveEmbedProgress(currentTime, duration, null);
+    return;
+  }
+  if (status === "seeked") {
+    notePlayerPlaybackSignal(origin);
+    saveEmbedProgress(currentTime, duration, null, true);
+    return;
+  }
+  if (status === "paused") {
+    saveEmbedProgress(currentTime, duration, null);
+    return;
+  }
+  if (status === "completed") {
+    notePlayerPlaybackSignal(origin);
+    saveEmbedProgress(currentTime || duration, duration, 100, false, true);
   }
 }
 
@@ -1836,7 +1890,7 @@ function wireSettingsActions() {
     const dd = document.getElementById("account-dropdown");
     dd.classList.remove("open");
     document.getElementById("nav-avatar").classList.remove("open");
-          showToast(`Dert ${APP_VERSION} powered by TMDB, VidLink, Vidy, VidSrc & Ani.pm.`);
+          showToast(`Dert ${APP_VERSION} powered by TMDB, VidLink, Vidy, MPlayer, VidSrc & Ani.pm.`);
   };
 
   document.getElementById("settings-sync").onclick = (e) => {

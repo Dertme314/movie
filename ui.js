@@ -385,12 +385,12 @@ function buildPlayerIframeHtml(url, provider) {
 
 function currentPlayerSource() {
   const source = playerState.source;
-  if (!PROVIDERS[source]) return "vidlink";
+  if (!PROVIDERS[source]) return DEFAULT_PLAYER_SOURCE;
   // Ani.pm is anime-only. Regular titles always use a standard provider.
   if (PROVIDERS[source].animeOnly) {
     return playerState.current && isAnimeItem(playerState.current)
       ? source
-      : "vidlink";
+      : DEFAULT_PLAYER_SOURCE;
   }
   return source;
 }
@@ -401,6 +401,11 @@ function providerIdsFor(item) {
   const ids = Object.keys(PROVIDERS).filter(
     (id) => !PROVIDERS[id].animeOnly || anime,
   );
+  const rank = (id) => {
+    const index = PLAYER_FALLBACK_ORDER.indexOf(id);
+    return index === -1 ? PLAYER_FALLBACK_ORDER.length : index;
+  };
+  ids.sort((a, b) => rank(a) - rank(b));
   // Anime opens in Ani.pm, so show it first in the menu and cycle order.
   if (anime && ids.includes("anipm")) {
     ids.splice(ids.indexOf("anipm"), 1);
@@ -2502,7 +2507,7 @@ function renderHero() {
         ? "Play Trailer"
         : resume
         ? resume.label
-        : "Watch Now";
+        : "Play";
     playBtn.style.display =
       !futureRelease && needsTrailer && !hero.trailerKey ? "none" : "";
     playBtn.onclick = useTrailer

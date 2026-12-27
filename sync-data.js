@@ -1,8 +1,9 @@
-const SYNC_PLAYER_SOURCES = ["vidlink", "vidy", "vidsrc", "anipm"];
+const SYNC_PLAYER_SOURCES = ["vidlink", "vidy", "mplayer", "vidsrc", "anipm"];
 const PLAYER_EXPLICIT_KEY = "vk_player_explicit_v1";
-// core.js reads this flag on boot; it keeps an imported vk_player choice from
-// being replaced by the one-time VidLink default.
+// core.js reads these flags on boot; they keep an imported vk_player choice
+// from being replaced by the one-time default migrations.
 const PLAYER_DEFAULT_MIGRATED_KEY = "vk_player_default_vidlink_v1";
+const PLAYER_VIDY_MIGRATED_KEY = "vk_player_default_vidy_v1";
 const SYNC_ARRAY_LIMITS = {
   vk_hist: 30,
   vk_mylist: 100,
@@ -244,10 +245,10 @@ function choosePlayerRaw(storage, existingRaw, incomingValue) {
     SYNC_PLAYER_SOURCES.includes(existingRaw)
   ) {
     const explicit = storage.getItem(PLAYER_EXPLICIT_KEY) === "1";
-    // A stored vidlink with no explicit-choice marker is usually just the
+    // A stored vidy with no explicit-choice marker is usually just the
     // first-visit default, so let the imported old-site choice win. Any other
     // valid stored provider, or an explicit new-site choice, stays untouched.
-    if (explicit || existingRaw !== "vidlink") return existingRaw;
+    if (explicit || existingRaw !== "vidy") return existingRaw;
   }
   return String(incomingValue);
 }
@@ -320,6 +321,7 @@ function applySyncPayload(storage, parsed) {
     // Keep an imported player choice through the new site's first load.
     if (Object.prototype.hasOwnProperty.call(plan, "vk_player")) {
       writes.push([PLAYER_DEFAULT_MIGRATED_KEY, "1"]);
+      writes.push([PLAYER_VIDY_MIGRATED_KEY, "1"]);
     }
     writes.forEach(([key]) => before.set(key, storage.getItem(key)));
   } catch (_) {

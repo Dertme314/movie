@@ -48,7 +48,7 @@ Vanilla HTML, CSS, and JavaScript on the frontend. TMDB proxy and sync endpoints
 
 ## Credits
 
-Catalog data and images from TMDB. Playback embeds provided by VidLink, Vidy, VidSrc, and Ani.pm.
+Catalog data and images from TMDB. Playback embeds provided by VidLink, Vidy, MPlayer, VidSrc, and Ani.pm.
 
 ## Notes
 

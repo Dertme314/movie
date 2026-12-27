@@ -299,10 +299,32 @@ test("provider resume URLs use their documented query parameter", () => {
 
   assert.match(PROVIDERS.vidlink.buildUrl(options), /startAt=120/);
   assert.match(PROVIDERS.vidy.buildUrl(options), /progress=120/);
+  assert.match(PROVIDERS.mplayer.buildUrl(options), /startAt=120/);
   assert.doesNotMatch(PROVIDERS.vidsrc.buildUrl(options), /(?:t|startAt|progress)=/);
   // VidSrc ignores query timestamps and resumes through the MEDIA_DATA bridge.
   assert.match(PROVIDERS.vidsrc.buildUrl(options), /pausescreen=false/);
   assert.equal(PROVIDERS.vidsrc.resumeViaMessage, true);
+});
+
+
+test("mplayer embed URLs use the documented host, path and parameters", () => {
+  const { PROVIDERS } = context.releaseChecks;
+
+  assert.equal(
+    PROVIDERS.mplayer.buildUrl({ type: "movie", id: 68721, progress: 0 }),
+    "https://mplayer.moviepluto.cc/embed/movie/68721?autoplay=1",
+  );
+  assert.equal(
+    PROVIDERS.mplayer.buildUrl({
+      type: "tv",
+      id: 1399,
+      season: 1,
+      episode: 2,
+      progress: 120,
+    }),
+    "https://mplayer.moviepluto.cc/embed/tv/1399/1/2?autoplay=1&autonext=1&startAt=120",
+  );
+  assert.equal(PROVIDERS.mplayer.reportsPlayback, true);
 });
 
 test("VidSrc resume payload matches its localStorage progress schema", () => {
@@ -361,38 +383,46 @@ test("fallback order tries the selected provider first and ends with VidSrc", ()
   const next = (start, tried, options) =>
     Array.from(context.releaseChecks.nextProviderOrder(start, tried, options));
 
-  assert.deepEqual(next("vidlink", []), ["vidlink", "vidy", "vidsrc"]);
+  assert.deepEqual(next("vidy", []), ["vidy", "vidlink", "vidsrc", "mplayer"]);
   // The current provider is excluded once it has failed, so the queue starts
-  // with the next untried provider and leaves VidSrc last.
-  assert.deepEqual(next("vidlink", ["vidlink"]), ["vidy", "vidsrc"]);
-  assert.deepEqual(next("vidy", ["vidy"]), ["vidlink", "vidsrc"]);
-  assert.deepEqual(next("vidy", ["vidy", "vidlink"]), ["vidsrc"]);
-  assert.deepEqual(next("vidsrc", ["vidsrc", "vidlink", "vidy"]), []);
+  // with the next untried provider and leaves MPlayer last.
+  assert.deepEqual(next("vidy", ["vidy"]), ["vidlink", "vidsrc", "mplayer"]);
+  assert.deepEqual(next("vidlink", ["vidlink"]), ["vidy", "vidsrc", "mplayer"]);
+  assert.deepEqual(next("vidlink", ["vidlink", "vidy"]), ["vidsrc", "mplayer"]);
+  assert.deepEqual(next("vidsrc", ["vidsrc", "vidy", "vidlink"]), ["mplayer"]);
+  assert.deepEqual(
+    next("vidsrc", ["vidsrc", "vidy", "vidlink", "mplayer"]),
+    [],
+  );
   // An unknown saved source cannot smuggle a bogus provider into the queue.
-  assert.deepEqual(next("unknown", []), ["vidlink", "vidy", "vidsrc"]);
+  assert.deepEqual(next("unknown", []), ["vidy", "vidlink", "vidsrc", "mplayer"]);
   // Non-anime titles never include Ani.pm in the fallback queue.
-  assert.deepEqual(next("vidlink", ["vidlink"]), ["vidy", "vidsrc"]);
-  // Anime tries Ani.pm first, then the standard providers.
+  assert.deepEqual(next("vidy", ["vidy"]), ["vidlink", "vidsrc", "mplayer"]);
+  // Anime tries Ani.pm first, then the standard providers with Vidy next.
   assert.deepEqual(next("anipm", [], { isAnime: true }), [
     "anipm",
-    "vidlink",
     "vidy",
+    "vidlink",
     "vidsrc",
+    "mplayer",
   ]);
   assert.deepEqual(next("anipm", ["anipm"], { isAnime: true }), [
-    "vidlink",
     "vidy",
+    "vidlink",
     "vidsrc",
+    "mplayer",
   ]);
   assert.deepEqual(next("vidlink", ["vidlink"], { isAnime: true }), [
     "anipm",
     "vidy",
     "vidsrc",
+    "mplayer",
   ]);
   assert.deepEqual(next("vidy", ["vidy"], { isAnime: true }), [
     "anipm",
     "vidlink",
     "vidsrc",
+    "mplayer",
   ]);
 });
 
@@ -411,6 +441,11 @@ test("provider origins are checked against the mounted provider", () => {
   assert.equal(PROVIDERS.anipm.origins.includes("https://ani.pm"), true);
   assert.equal(providerAcceptsOrigin("anipm", "https://ani.pm"), true);
   assert.equal(providerAcceptsOrigin("anipm", "https://vidlink.pro"), false);
+  assert.equal(
+    providerAcceptsOrigin("mplayer", "https://mplayer.moviepluto.cc"),
+    true,
+  );
+  assert.equal(providerAcceptsOrigin("mplayer", "https://vidlink.pro"), false);
 });
 
 test("detects anime as Japanese animation only", () => {
@@ -1090,13 +1125,46 @@ test("anime and regular titles keep separate provider choices", () => {
   assert.equal(resolveAnimePlayerSource(), "anipm");
 
   // A stray Ani.pm value in the regular key moves to the anime key and the
-  // regular default falls back to VidLink.
+  // regular default falls back to Vidy.
   storage.clear();
   localStorage.setItem("vk_player_default_vidlink_v1", "1");
   localStorage.setItem("vk_player", "anipm");
+  assert.equal(resolvePlayerSource(), "vidy");
+  assert.equal(localStorage.getItem("vk_player"), "vidy");
+  assert.equal(localStorage.getItem("vk_player_anime"), "anipm");
+});
+
+
+test("regular titles default to Vidy and migrate untouched VidLink defaults", () => {
+  const { resolvePlayerSource } = context.releaseChecks;
+
+  // First boot picks Vidy.
+  storage.clear();
+  assert.equal(resolvePlayerSource(), "vidy");
+  assert.equal(localStorage.getItem("vk_player"), "vidy");
+
+  // Devices left on the old untouched VidLink default move to Vidy once.
+  storage.clear();
+  localStorage.setItem("vk_player_default_vidlink_v1", "1");
+  localStorage.setItem("vk_player", "vidlink");
+  assert.equal(resolvePlayerSource(), "vidy");
+  assert.equal(localStorage.getItem("vk_player"), "vidy");
+
+  // An explicit VidLink pick is kept.
+  storage.clear();
+  localStorage.setItem("vk_player_default_vidlink_v1", "1");
+  localStorage.setItem("vk_player", "vidlink");
+  localStorage.setItem("vk_player_explicit_v1", "1");
   assert.equal(resolvePlayerSource(), "vidlink");
   assert.equal(localStorage.getItem("vk_player"), "vidlink");
-  assert.equal(localStorage.getItem("vk_player_anime"), "anipm");
+
+  // A provider saved after playback started is not reset on the next boot.
+  storage.clear();
+  localStorage.setItem("vk_player_default_vidlink_v1", "1");
+  localStorage.setItem("vk_player_default_vidy_v1", "1");
+  localStorage.setItem("vk_player", "vidlink");
+  assert.equal(resolvePlayerSource(), "vidlink");
+  assert.equal(localStorage.getItem("vk_player"), "vidlink");
 });
 
 

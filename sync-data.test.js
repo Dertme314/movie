@@ -77,6 +77,7 @@ test("validates sync payloads and rejects invalid providers or unknown keys", ()
   );
   assert.equal(isValidSyncData(payload({ vk_player: "evil" })), false);
   assert.equal(isValidSyncData(payload({ vk_player: "anipm" })), true);
+  assert.equal(isValidSyncData(payload({ vk_player: "mplayer" })), true);
   assert.equal(isValidSyncData(payload({ vk_player_anime: "anipm" })), true);
   assert.equal(isValidSyncData(payload({ vk_player_anime: "evil" })), false);
   assert.equal(
@@ -111,6 +112,7 @@ test("imports into an empty origin, including a raw player preference", () => {
   ]);
   assert.equal(map.get("vk_player"), "vidy");
   assert.equal(map.get("vk_player_default_vidlink_v1"), "1");
+  assert.equal(map.get("vk_player_default_vidy_v1"), "1");
   assert.deepEqual(JSON.parse(map.get("vk_hist")), incoming.d.vk_hist);
   assert.deepEqual(JSON.parse(map.get("vk_p_movie_1")), incoming.d.vk_p_movie_1);
 });
@@ -121,11 +123,13 @@ test("sets the player-default flag only when a player choice is imported", () =>
   const withoutPlayer = applySyncPayload(storage, payload({ vk_hist: [media(1)] }));
   assert.equal(withoutPlayer.ok, true);
   assert.equal(map.has("vk_player_default_vidlink_v1"), false);
+  assert.equal(map.has("vk_player_default_vidy_v1"), false);
 
   const withPlayer = applySyncPayload(storage, payload({ vk_player: "vidsrc" }));
   assert.equal(withPlayer.ok, true);
   assert.equal(map.get("vk_player"), "vidsrc");
   assert.equal(map.get("vk_player_default_vidlink_v1"), "1");
+  assert.equal(map.get("vk_player_default_vidy_v1"), "1");
 });
 
 
@@ -148,14 +152,15 @@ test("rolls back an import when the player-default flag cannot be saved", () => 
 
 test("prefers imported player choice over an untouched first-visit default", () => {
   const { map, storage } = makeStorage({
-    vk_player: "vidlink",
+    vk_player: "vidy",
     vk_player_default_vidlink_v1: "1",
   });
 
-  const result = applySyncPayload(storage, payload({ vk_player: "vidy" }));
+  const result = applySyncPayload(storage, payload({ vk_player: "vidlink" }));
 
   assert.equal(result.ok, true);
-  assert.equal(map.get("vk_player"), "vidy");
+  assert.equal(map.get("vk_player"), "vidlink");
+  assert.equal(map.get("vk_player_default_vidy_v1"), "1");
 });
 
 test("keeps a player explicitly chosen on the new site", () => {
@@ -194,7 +199,7 @@ test("merges with existing new-site data instead of overwriting it", () => {
   const existingHistoryRaw = JSON.stringify([
     media(1, { title: "New site wins" }),
   ]);
-  const existingPlayerRaw = "vidy";
+  const existingPlayerRaw = "vidsrc";
   const existingOldProgressRaw = JSON.stringify(progress(1, 200, 80));
   const { map, storage } = makeStorage({
     vk_hist: existingHistoryRaw,

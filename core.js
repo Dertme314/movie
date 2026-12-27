@@ -24,6 +24,8 @@ const VIDY_BASE = "https://vidy.st";
 
 const VIDSRC_BASE = "https://vidsrc.ru";
 
+const MPLAYER_BASE = "https://mplayer.moviepluto.cc";
+
 const ANIPM_BASE = "https://ani.pm";
 const ANIME_PLAYER_KEY = "vk_player_anime";
 const ANIPM_API_BASE = `${ANIPM_BASE}/api/partner/v1`;
@@ -81,6 +83,25 @@ const PROVIDERS = {
       return `${VIDSRC_BASE}/movie/${id}?${query}`;
     },
   },
+  mplayer: {
+    label: "MPlayer",
+    origins: [
+      "https://mplayer.moviepluto.cc",
+      "https://www.mplayer.moviepluto.cc",
+    ],
+    reportsPlayback: true,
+    mplayer: true,
+    buildUrl({ type, id, season, episode, progress }) {
+      const params = ["autoplay=1"];
+      if (type === "tv") params.push("autonext=1");
+      if (progress > 5) params.push(`startAt=${Math.floor(progress)}`);
+      const query = params.join("&");
+      if (type === "tv") {
+        return `${MPLAYER_BASE}/embed/tv/${encodeURIComponent(id)}/${encodeURIComponent(season)}/${encodeURIComponent(episode)}?${query}`;
+      }
+      return `${MPLAYER_BASE}/embed/movie/${encodeURIComponent(id)}?${query}`;
+    },
+  },
   anipm: {
     label: "Ani.pm",
     origins: ["https://ani.pm", "https://www.ani.pm"],
@@ -112,10 +133,11 @@ const PROVIDERS = {
 };
 
 // Fallback queue: the selected player is always tried first, then the
-// remaining providers in reliability order. VidSrc never posts PLAYER_EVENT
-// updates, so it stays last and is left on screen for a manual tap instead
-// of being auto-replaced.
-const PLAYER_FALLBACK_ORDER = ["vidlink", "vidy", "vidsrc"];
+// remaining providers in reliability order. Vidy leads for regular titles;
+// anime starts with Ani.pm. VidSrc never posts PLAYER_EVENT updates, so it
+// sits near the end and is left on screen for a manual tap instead of being
+// auto-replaced; MPlayer is the last resort.
+const PLAYER_FALLBACK_ORDER = ["vidy", "vidlink", "vidsrc", "mplayer"];
 
 function nextProviderOrder(startSource, triedSources, options = {}) {
   const tried = new Set(Array.isArray(triedSources) ? triedSources : []);
@@ -130,7 +152,7 @@ function nextProviderOrder(startSource, triedSources, options = {}) {
   add(startSource);
   const fallbackOrder =
     isAnime && PROVIDERS.anipm
-      ? ["anipm", "vidlink", "vidy", "vidsrc"]
+      ? ["anipm", "vidy", "vidlink", "vidsrc", "mplayer"]
       : PLAYER_FALLBACK_ORDER;
   fallbackOrder.forEach(add);
   Object.keys(PROVIDERS).forEach(add);
@@ -960,37 +982,50 @@ const playerState = {
 };
 
 
+const DEFAULT_PLAYER_SOURCE = "vidy";
+
 function resolvePlayerSource() {
   // Set here on first boot, or by sync-data.js when a player choice is imported.
   const migrated = safeStorageGet("vk_player_default_vidlink_v1");
   if (!migrated) {
     safeStorageSet("vk_player_default_vidlink_v1", "1");
-    safeStorageSet("vk_player", "vidlink");
-    return "vidlink";
+    safeStorageSet("vk_player_default_vidy_v1", "1");
+    safeStorageSet("vk_player", DEFAULT_PLAYER_SOURCE);
+    return DEFAULT_PLAYER_SOURCE;
   }
   const stored = safeStorageGet("vk_player");
+  const explicit = safeStorageGet("vk_player_explicit_v1") === "1";
+  // VidLink used to be the untouched default. Move those devices to Vidy
+  // once, but keep VidLink when it was picked on purpose.
+  if (!safeStorageGet("vk_player_default_vidy_v1")) {
+    safeStorageSet("vk_player_default_vidy_v1", "1");
+    if (!explicit && (!stored || stored === "vidlink")) {
+      safeStorageSet("vk_player", DEFAULT_PLAYER_SOURCE);
+      return DEFAULT_PLAYER_SOURCE;
+    }
+  }
   if (stored && PROVIDERS[stored] && !PROVIDERS[stored].animeOnly) return stored;
   // A saved Ani.pm choice only applies to anime. Keep it as the anime
   // preference and use the regular default for everything else.
   if (stored === "anipm" && PROVIDERS.anipm) {
     if (!safeStorageGet(ANIME_PLAYER_KEY)) safeStorageSet(ANIME_PLAYER_KEY, "anipm");
   }
-  safeStorageSet("vk_player", "vidlink");
-  return "vidlink";
+  safeStorageSet("vk_player", DEFAULT_PLAYER_SOURCE);
+  return DEFAULT_PLAYER_SOURCE;
 }
 
 
 function resolveAnimePlayerSource() {
   const stored = safeStorageGet(ANIME_PLAYER_KEY);
   if (stored && PROVIDERS[stored]) return stored;
-  return PROVIDERS.anipm ? "anipm" : "vidlink";
+  return PROVIDERS.anipm ? "anipm" : DEFAULT_PLAYER_SOURCE;
 }
 
 playerState.source = resolvePlayerSource();
 
 
 function providerLabel() {
-  return (PROVIDERS[playerState.source] || PROVIDERS.vidlink || PROVIDERS.vidy).label;
+  return (PROVIDERS[playerState.source] || PROVIDERS.vidy || PROVIDERS.vidlink).label;
 }
 // pls dont steal my api key, i worked hard for it technically this was supposed to be delete a while ago but i still need it for testing so i guess ill leave it here for now
 // if your reading this and want to use it for your own project, please get your own key from TMDB, its free and easy to do so
